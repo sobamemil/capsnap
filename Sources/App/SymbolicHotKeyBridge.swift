@@ -466,11 +466,12 @@ final class SymbolicHotKeyBridge {
             // M7 & H4: Treat an unparseable non-nil entry as occupied so it is never overwritten.
             return true
         case .parsed(let spec, _):
-            guard spec.enabled else { return false }
-            if let managed = managedBackups[slot], managed.written == spec {
-                return false
-            }
-            return true
+            let isManaged = managedBackups[slot].map { $0.written == spec } ?? false
+            return SymbolicHotKeyPlanner.isOccupiedByOther(
+                slot: slot,
+                spec: spec,
+                isManagedByCapSnap: isManaged
+            )
         }
     }
 

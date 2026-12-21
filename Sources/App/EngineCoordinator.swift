@@ -42,6 +42,7 @@ final class EngineCoordinator {
     private(set) var isCapsLockEngaged: Bool = false
     private(set) var hasPostEventPermission: Bool = false
     private(set) var isNativeCapsSwitchEnabled: Bool = false
+    private(set) var hasStaleByHostCapsLockResidue: Bool = false
     private(set) var conflicts: [ConflictItem] = []
 
     private(set) var detectedKeyboardCount: Int = 0
@@ -237,6 +238,7 @@ final class EngineCoordinator {
         symbolicHotKeyBridge.mergePersistedBackups(preferences.loadSymbolicHotKeyBackups())
 
         let occupiedKeys = symbolicHotKeyBridge.occupiedFunctionKeyCodes()
+            .union(hidBridge.occupiedFunctionKeyCodesFromUserKeyMappings(bootSessionUUID: bootUUID))
         let slot61Occupied = symbolicHotKeyBridge.isSlot61OccupiedByOther()
         let slot60Occupied = symbolicHotKeyBridge.isSlot60OccupiedByOther()
 
@@ -458,20 +460,16 @@ final class EngineCoordinator {
 
     func refreshConflicts() {
         isNativeCapsSwitchEnabled = symbolicHotKeyBridge.isNativeCapsLockSwitchEnabled()
-        var watchedKeys: [TargetFunctionKey] = []
-        if !isResolutionUnavailable {
-            watchedKeys.append(activeTargetKey)
-            if let pulse = activePulseKey {
-                watchedKeys.append(pulse)
-            }
-        } else {
-            watchedKeys = TargetFunctionKey.allCases
+        var watchedKeys: [TargetFunctionKey] = [activeTargetKey]
+        if let pulse = activePulseKey {
+            watchedKeys.append(pulse)
         }
 
         let hwInputs = hidBridge.collectConflictInputs(
             targetKeys: watchedKeys,
             bootSessionUUID: preferences.currentBootSessionUUID()
         )
+        hasStaleByHostCapsLockResidue = hwInputs.hasStaleByHostCapsLockResidue
         let liveMatches = (isPaused || isResolutionUnavailable || engineApplyError != nil)
             ? true
             : symbolicHotKeyBridge.verifyActivePlanLive()
@@ -592,6 +590,22 @@ final class EngineCoordinator {
         _ = symbolicHotKeyBridge.disableNativeCapsLockSwitch()
         isNativeCapsSwitchEnabled = symbolicHotKeyBridge.isNativeCapsLockSwitchEnabled()
         refreshConflicts()
+    }
+
+    @discardableResult
+    func fixCapsLockModifierMapping() -> Bool {
+        let cleared = hidBridge.clearCapsLockModifierMapping()
+        if cleared {
+            lastHardwareError = nil
+            if isRunning && !isPaused && !stateMachine.isScreenLocked {
+                reapplyNow(manualUserOverride: false)
+            } else {
+                refreshConflicts()
+            }
+        } else {
+            refreshConflicts()
+        }
+        return cleared
     }
 
     func requestPostEventPermission() {

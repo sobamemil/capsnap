@@ -116,4 +116,82 @@ struct SymbolicHotKeyPlannerTests {
         )
         #expect(SymbolicHotKeyPlanner.planRestore(currentLive: spec, backup: backup) == nil)
     }
+
+    @Test("Factory defaults for slots 60 and 61 match macOS Control+Space and Control+Option+Space")
+    func factoryDefaults() {
+        let slot60 = SymbolicHotKeySpec(
+            enabled: true,
+            charCode: 32,
+            keyCode: 49,
+            modifiers: 262144
+        )
+        let slot61 = SymbolicHotKeySpec(
+            enabled: true,
+            charCode: 32,
+            keyCode: 49,
+            modifiers: 786432
+        )
+        #expect(SymbolicHotKeyPlanner.isFactoryDefault(slot: .selectPrevious, spec: slot60))
+        #expect(SymbolicHotKeyPlanner.isFactoryDefault(slot: .selectNext, spec: slot61))
+        #expect(!SymbolicHotKeyPlanner.isFactoryDefault(slot: .selectNext, spec: slot60))
+        #expect(!SymbolicHotKeyPlanner.isFactoryDefault(slot: .selectPrevious, spec: slot61))
+
+        let custom = SymbolicHotKeySpec(
+            enabled: true,
+            charCode: 107,
+            keyCode: 40,
+            modifiers: 1572864
+        )
+        #expect(!SymbolicHotKeyPlanner.isFactoryDefault(slot: .selectNext, spec: custom))
+    }
+
+    @Test("Factory defaults are not treated as occupied by another app")
+    func factoryDefaultsNotOccupiedByOther() {
+        for slot in [SymbolicHotKeySlot.selectPrevious, .selectNext] {
+            let spec = SymbolicHotKeyPlanner.factoryDefaultSpec(for: slot)
+            #expect(
+                !SymbolicHotKeyPlanner.isOccupiedByOther(
+                    slot: slot,
+                    spec: spec,
+                    isManagedByCapSnap: false
+                )
+            )
+        }
+    }
+
+    @Test("Custom shortcut on slot 61 is still treated as occupied by another app")
+    func customShortcutStillOccupied() {
+        let cmdOptK = SymbolicHotKeySpec(
+            enabled: true,
+            charCode: 107,
+            keyCode: 40,
+            modifiers: 1572864
+        )
+        #expect(
+            SymbolicHotKeyPlanner.isOccupiedByOther(
+                slot: .selectNext,
+                spec: cmdOptK,
+                isManagedByCapSnap: false
+            )
+        )
+        #expect(
+            !SymbolicHotKeyPlanner.isOccupiedByOther(
+                slot: .selectNext,
+                spec: cmdOptK,
+                isManagedByCapSnap: true
+            )
+        )
+    }
+
+    @Test("Factory default slot is backed up as original and restored intact")
+    func factoryDefaultBackupAndRestore() {
+        let factory61 = SymbolicHotKeyPlanner.factoryDefaultSpec(for: .selectNext)
+        let (written, backup) = SymbolicHotKeyPlanner.planApply(
+            slot: .selectNext,
+            existing: factory61,
+            targetKey: .f19
+        )
+        #expect(backup.original == factory61)
+        #expect(SymbolicHotKeyPlanner.planRestore(currentLive: written, backup: backup) == factory61)
+    }
 }

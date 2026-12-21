@@ -5,6 +5,17 @@ import SwiftUI
 
 @MainActor
 final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
+    private final class ContentSizingHostingController<Content: View>: NSHostingController<Content> {
+        var onPreferredContentSizeChange: ((NSSize) -> Void)?
+
+        override var preferredContentSize: NSSize {
+            didSet {
+                guard oldValue != preferredContentSize else { return }
+                onPreferredContentSizeChange?(preferredContentSize)
+            }
+        }
+    }
+
     private let coordinator: EngineCoordinator
     private let preferences: PreferencesStore
     private let statusItem: NSStatusItem
@@ -70,25 +81,37 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         }
     }
 
+    private var hasProblemForMenuBar: Bool {
+        coordinator.hasBlockerConflict
+            || coordinator.hasEngineFailure
+            || coordinator.hasWarningConflict
+            || coordinator.hasKeyboardWarning
+    }
+
     private func updateStatusBarAppearance() {
         guard let button = statusItem.button else { return }
 
         let badge = coordinator.currentBadgeText
         let capsOn = coordinator.isCapsLockEngaged
-        let hasBlocker = coordinator.hasBlockerConflict || coordinator.hasEngineFailure
-        let hasWarning = coordinator.hasWarningConflict || coordinator.hasKeyboardWarning
+        let hasAlertSymbol = coordinator.hasBlockerConflict || coordinator.hasEngineFailure
         let isPaused = coordinator.isPaused
 
         button.title = ""
         button.image = Self.renderStatusBadgeImage(
             text: badge,
             capsLockOn: capsOn,
-            showAlertDot: hasBlocker || hasWarning,
-            isBlocker: hasBlocker,
+            showAlertSymbol: hasAlertSymbol,
             isPaused: isPaused
         )
         button.imagePosition = .imageOnly
-        button.toolTip = "CapSnap · \(coordinator.currentSourceName) · \(coordinator.tierSummaryTitle)"
+
+        if coordinator.isPaused {
+            button.toolTip = "CapSnap · 일시 중지됨"
+        } else if hasProblemForMenuBar {
+            button.toolTip = "CapSnap · 확인 필요"
+        } else {
+            button.toolTip = "CapSnap · \(coordinator.currentSourceName)"
+        }
     }
 
     /// Thread defense: eagerly rasterizes 1x and 2x static `NSBitmapImageRep` representations
@@ -96,29 +119,48 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
     private static func renderStatusBadgeImage(
         text: String,
         capsLockOn: Bool,
-        showAlertDot: Bool,
-        isBlocker: Bool,
+        showAlertSymbol: Bool,
         isPaused: Bool
     ) -> NSImage {
-        let displayText = capsLockOn ? "\(text)⇪" : text
-        let baseFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
-        let font: NSFont
-        if let desc = baseFont.fontDescriptor.withDesign(.rounded),
-           let rounded = NSFont(descriptor: desc, size: 10.5) {
-            font = rounded
+        let displayText: String
+        if text == "EN" {
+            displayText = "A"
         } else {
-            font = baseFont
+            displayText = String(text.prefix(2))
         }
 
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let textColor = NSColor.black.withAlphaComponent(isPaused ? 0.42 : 1.0)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor.black,
-            .kern: capsLockOn ? 0.3 : 0.0,
+            .foregroundColor: textColor,
         ]
         let textSize = (displayText as NSString).size(withAttributes: attrs)
-        let capWidth = max(23, ceil(textSize.width) + 10)
-        let imageWidth = capWidth + (showAlertDot ? 3 : 1)
+
+        let symbolName: String?
+        if showAlertSymbol {
+            symbolName = "exclamationmark.triangle"
+        } else if capsLockOn {
+            symbolName = "capslock"
+        } else {
+            symbolName = nil
+        }
+
+        let symbolImage: NSImage? = symbolName.flatMap { name in
+            guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+                return nil
+            }
+            let palette = NSImage.SymbolConfiguration(paletteColors: [textColor])
+            let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium).applying(palette)
+            return base.withSymbolConfiguration(config)
+        }
+
+        let symbolSize = symbolImage?.size ?? .zero
+        let symbolGap: CGFloat = symbolImage == nil ? 0 : 2
+        let sidePadding: CGFloat = 4
         let imageHeight: CGFloat = 18
+        let contentWidth = textSize.width + symbolGap + symbolSize.width
+        let imageWidth = ceil(contentWidth) + sidePadding * 2
         let logicalSize = NSSize(width: imageWidth, height: imageHeight)
 
         let image = NSImage(size: logicalSize)
@@ -148,62 +190,27 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
                 NSGraphicsContext.current = graphicsContext
                 let ctx = graphicsContext.cgContext
                 ctx.saveGState()
+                ctx.setShouldAntialias(true)
 
-                let alpha: CGFloat = isPaused ? 0.45 : 1.0
-                let strokeColor = NSColor.black.withAlphaComponent(alpha)
-
-                let keycapRect = NSRect(
-                    x: 0.75,
-                    y: 2.25,
-                    width: capWidth - 1.5,
-                    height: imageHeight - 4.5
+                let textOrigin = NSPoint(
+                    x: sidePadding,
+                    y: (imageHeight - textSize.height) / 2
                 )
-                let path = NSBezierPath(roundedRect: keycapRect, xRadius: 4.2, yRadius: 4.2)
-                path.lineWidth = 1.25
-                if isPaused {
-                    let dash: [CGFloat] = [2.2, 1.6]
-                    path.setLineDash(dash, count: dash.count, phase: 0)
-                }
-                strokeColor.setStroke()
-                path.stroke()
+                (displayText as NSString).draw(at: textOrigin, withAttributes: attrs)
 
-                let textAttrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: strokeColor,
-                    .kern: capsLockOn ? 0.3 : 0.0,
-                ]
-                let drawOrigin = NSPoint(
-                    x: keycapRect.midX - textSize.width / 2,
-                    y: keycapRect.midY - textSize.height / 2 + 0.2
-                )
-                (displayText as NSString).draw(at: drawOrigin, withAttributes: textAttrs)
-
-                if showAlertDot {
-                    let dotRadius: CGFloat = isBlocker ? 2.6 : 2.2
-                    let dotCenter = CGPoint(
-                        x: keycapRect.maxX - 0.5,
-                        y: keycapRect.maxY - 0.5
+                if let symbolImage {
+                    let symbolRect = NSRect(
+                        x: sidePadding + textSize.width + symbolGap,
+                        y: round((imageHeight - symbolSize.height) / 2),
+                        width: symbolSize.width,
+                        height: symbolSize.height
                     )
-
-                    ctx.saveGState()
-                    ctx.setBlendMode(.clear)
-                    let cutoutRect = CGRect(
-                        x: dotCenter.x - (dotRadius + 1.2),
-                        y: dotCenter.y - (dotRadius + 1.2),
-                        width: (dotRadius + 1.2) * 2,
-                        height: (dotRadius + 1.2) * 2
+                    symbolImage.draw(
+                        in: symbolRect,
+                        from: .zero,
+                        operation: .sourceOver,
+                        fraction: 1.0
                     )
-                    ctx.fillEllipse(in: cutoutRect)
-                    ctx.restoreGState()
-
-                    NSColor.black.setFill()
-                    let dotRect = CGRect(
-                        x: dotCenter.x - dotRadius,
-                        y: dotCenter.y - dotRadius,
-                        width: dotRadius * 2,
-                        height: dotRadius * 2
-                    )
-                    ctx.fillEllipse(in: dotRect)
                 }
 
                 ctx.restoreGState()
@@ -223,61 +230,31 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        let statusHeadline: String
+        let headline: String
         if coordinator.isPaused {
-            statusHeadline = "CapSnap · 일시 중지됨"
-        } else if coordinator.hasBlockerConflict {
-            let blockers = coordinator.conflicts.filter { $0.severity == .blocker }.count
-            statusHeadline = "CapSnap · 차단 충돌 \(blockers)건 감지됨"
-        } else if coordinator.hasEngineFailure {
-            statusHeadline = "CapSnap · 매핑 적용 실패/보류"
-        } else if coordinator.hasKeyboardWarning {
-            if coordinator.mappedKeyboardCount == 0 {
-                statusHeadline = "CapSnap · 매핑된 로컬 키보드 0대"
-            } else {
-                statusHeadline = "CapSnap · 일부 키보드 적용 주의"
-            }
-        } else if coordinator.hasWarningConflict {
-            statusHeadline = "CapSnap · 주의 항목 \(coordinator.conflicts.count)건"
+            headline = "한영 전환 일시 중지됨 · \(coordinator.currentSourceName)"
         } else {
-            statusHeadline = "CapSnap · \(coordinator.tierSummaryTitle)"
+            headline = "한영 전환 켜짐 · \(coordinator.currentSourceName)"
         }
-
-        let headerItem = NSMenuItem(title: statusHeadline, action: nil, keyEquivalent: "")
+        let headerItem = NSMenuItem(title: headline, action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
 
-        let capsSuffix = coordinator.isCapsLockEngaged ? " · ⇪ 대문자 켜짐" : ""
-        let detailText = "\(coordinator.mappingSummaryText) · 입력: \(coordinator.currentSourceName)\(capsSuffix)"
-        let detailItem = NSMenuItem(title: detailText, action: nil, keyEquivalent: "")
-        detailItem.isEnabled = false
-        menu.addItem(detailItem)
-
-        if let alertMessage = coordinator.statusAlertMessage {
-            let alertItem = NSMenuItem(title: "⚠ \(alertMessage)", action: nil, keyEquivalent: "")
-            alertItem.isEnabled = false
-            menu.addItem(alertItem)
+        let hasProblem = !coordinator.isPaused
+            && (!coordinator.conflicts.isEmpty || coordinator.hasEngineFailure || coordinator.hasKeyboardWarning)
+        if hasProblem {
+            let problemItem = NSMenuItem(
+                title: "확인이 필요해요",
+                action: #selector(handleOpenSettings),
+                keyEquivalent: ""
+            )
+            problemItem.target = self
+            menu.addItem(problemItem)
         }
 
         menu.addItem(.separator())
 
-        let recoverItem = NSMenuItem(
-            title: "지금 복구 (매핑 재적용 + 대문자 해제)",
-            action: #selector(handleRecoverNow),
-            keyEquivalent: ""
-        )
-        recoverItem.target = self
-        menu.addItem(recoverItem)
-
-        let rescanItem = NSMenuItem(
-            title: "충돌 다시 검사",
-            action: #selector(handleRefreshConflicts),
-            keyEquivalent: ""
-        )
-        rescanItem.target = self
-        menu.addItem(rescanItem)
-
-        let pauseTitle = coordinator.isPaused ? "재개" : "일시 중지"
+        let pauseTitle = coordinator.isPaused ? "한영 전환 다시 켜기" : "한영 전환 일시 중지"
         let pauseItem = NSMenuItem(
             title: pauseTitle,
             action: #selector(handleTogglePause),
@@ -286,15 +263,21 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         pauseItem.target = self
         menu.addItem(pauseItem)
 
-        menu.addItem(.separator())
-
-        let wizardItem = NSMenuItem(
-            title: "설정 마법사...",
-            action: #selector(handleOpenWizard),
+        let needsRecovery = coordinator.isCapsLockEngaged
+            || coordinator.hasEngineFailure
+            || coordinator.isResolutionUnavailable
+            || coordinator.hasWarningConflict
+            || coordinator.hasKeyboardWarning
+        let recoverTitle = needsRecovery ? "대문자 잠금 해제" : "다시 적용"
+        let recoverItem = NSMenuItem(
+            title: recoverTitle,
+            action: #selector(handleRecoverNow),
             keyEquivalent: ""
         )
-        wizardItem.target = self
-        menu.addItem(wizardItem)
+        recoverItem.target = self
+        menu.addItem(recoverItem)
+
+        menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(
             title: "설정...",
@@ -303,8 +286,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         )
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
             title: "CapSnap 종료",
@@ -321,19 +302,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         coordinator.unstickCapsLockNow()
     }
 
-    @objc private func handleRefreshConflicts() {
-        coordinator.refreshConflicts()
-        if !coordinator.conflicts.isEmpty || coordinator.hasEngineFailure || coordinator.hasKeyboardWarning {
-            openSettingsWindow()
-        }
-    }
-
     @objc private func handleTogglePause() {
         coordinator.togglePause()
-    }
-
-    @objc private func handleOpenWizard() {
-        openWizardWindow()
     }
 
     @objc private func handleOpenSettings() {
@@ -364,23 +334,31 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
                 self?.openWizardWindow()
             }
         )
-        let hostingController = NSHostingController(rootView: rootView)
+        let hostingController = ContentSizingHostingController(rootView: rootView)
+        hostingController.sizingOptions = [.preferredContentSize]
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 660),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 360),
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "CapSnap 설정"
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
+        window.title = "CapSnap"
+        window.titlebarAppearsTransparent = false
+        window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.contentViewController = hostingController
         window.delegate = self
-        window.center()
+
+        hostingController.onPreferredContentSizeChange = { [weak window] size in
+            guard let window else { return }
+            Self.resizeWindow(window, toContentSize: size, maxHeight: 560)
+        }
 
         self.settingsWindow = window
+        window.layoutIfNeeded()
+        Self.resizeWindow(window, toContentSize: hostingController.preferredContentSize, maxHeight: 560)
+        window.center()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -403,25 +381,52 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
                 self?.wizardWindow?.close()
             }
         )
-        let hostingController = NSHostingController(rootView: rootView)
+        let hostingController = ContentSizingHostingController(rootView: rootView)
+        hostingController.sizingOptions = [.preferredContentSize]
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 530, height: 640),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 290),
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "CapSnap 설정 마법사"
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
+        window.title = "CapSnap 시작하기"
+        window.titlebarAppearsTransparent = false
+        window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.contentViewController = hostingController
         window.delegate = self
-        window.center()
+
+        hostingController.onPreferredContentSizeChange = { [weak window] size in
+            guard let window else { return }
+            Self.resizeWindow(window, toContentSize: size, maxHeight: 560)
+        }
 
         self.wizardWindow = window
+        window.layoutIfNeeded()
+        Self.resizeWindow(window, toContentSize: hostingController.preferredContentSize, maxHeight: 560)
+        window.center()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private static func resizeWindow(_ window: NSWindow, toContentSize size: NSSize, maxHeight: CGFloat) {
+        guard size.width > 0, size.height > 0 else { return }
+        let targetSize = NSSize(width: size.width, height: min(size.height, maxHeight))
+        let currentSize = window.contentRect(forFrameRect: window.frame).size
+        guard abs(currentSize.width - targetSize.width) > 0.5
+            || abs(currentSize.height - targetSize.height) > 0.5 else { return }
+
+        if window.isVisible {
+            let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+            window.setContentSize(targetSize)
+            var frame = window.frame
+            frame.origin.x = topLeft.x
+            frame.origin.y = topLeft.y - frame.height
+            window.setFrame(frame, display: true)
+        } else {
+            window.setContentSize(targetSize)
+        }
     }
 
     private func capturePreviousFrontmostAppIfNeeded() {

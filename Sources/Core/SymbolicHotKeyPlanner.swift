@@ -45,6 +45,51 @@ public struct SymbolicHotKeyBackup: Equatable, Codable, Hashable, Sendable {
 public enum SymbolicHotKeyPlanner {
     public static let noCharCode = 65535
 
+    /// macOS factory defaults for the input-source selection hotkeys.
+    /// - slot 60 (selectPrevious): Control+Space
+    /// - slot 61 (selectNext): Control+Option+Space
+    public static func factoryDefaultSpec(for slot: SymbolicHotKeySlot) -> SymbolicHotKeySpec {
+        switch slot {
+        case .selectPrevious:
+            return SymbolicHotKeySpec(
+                enabled: true,
+                charCode: 32,
+                keyCode: 49,
+                modifiers: 262144
+            )
+        case .selectNext:
+            return SymbolicHotKeySpec(
+                enabled: true,
+                charCode: 32,
+                keyCode: 49,
+                modifiers: 786432
+            )
+        }
+    }
+
+    public static func isFactoryDefault(
+        slot: SymbolicHotKeySlot,
+        spec: SymbolicHotKeySpec
+    ) -> Bool {
+        let factory = factoryDefaultSpec(for: slot)
+        return spec.charCode == factory.charCode
+            && spec.keyCode == factory.keyCode
+            && spec.modifiers == factory.modifiers
+    }
+
+    /// Returns whether a live slot value belongs to someone other than CapSnap.
+    /// Disabled slots, CapSnap's own written values, and macOS factory defaults are not occupied.
+    public static func isOccupiedByOther(
+        slot: SymbolicHotKeySlot,
+        spec: SymbolicHotKeySpec,
+        isManagedByCapSnap: Bool
+    ) -> Bool {
+        guard spec.enabled else { return false }
+        if isManagedByCapSnap { return false }
+        if isFactoryDefault(slot: slot, spec: spec) { return false }
+        return true
+    }
+
     public static func spec(for key: TargetFunctionKey) -> SymbolicHotKeySpec {
         SymbolicHotKeySpec(
             enabled: true,

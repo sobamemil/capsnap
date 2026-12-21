@@ -144,453 +144,337 @@ private func systemFont(size: CGFloat, weight: NSFont.Weight) -> CTFont {
     return NSFont.systemFont(ofSize: size, weight: weight) as CTFont
 }
 
+// MARK: - Vector symbol helpers
+
+/// Draws the macOS Caps Lock symbol (⇪) centered at `center` in y-down design space.
+/// When `filled` is true, renders a bold solid silhouette tailored for 16px legibility.
+/// When `filled` is false, renders a crisp outlined arrow with a rounded horizontal bar underneath.
+private func drawCapsLockSymbol(
+    in ctx: CGContext,
+    center: CGPoint,
+    width: CGFloat,
+    arrowHeight: CGFloat,
+    gap: CGFloat,
+    barHeight: CGFloat,
+    lineWidth: CGFloat,
+    color: CGColor,
+    filled: Bool
+) {
+    let totalHeight = arrowHeight + gap + barHeight
+    let topY = center.y - totalHeight * 0.5
+    let cx = center.x
+
+    ctx.saveGState()
+    defer { ctx.restoreGState() }
+
+    if filled {
+        let arrowBottom = topY + arrowHeight
+        let shoulderY = topY + arrowHeight * 0.62
+        let headHalfW = width * 0.5
+        let stemHalfW = width * 0.245
+
+        let arrow = CGMutablePath()
+        arrow.move(to: CGPoint(x: cx, y: topY))
+        arrow.addLine(to: CGPoint(x: cx + headHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx + stemHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx + stemHalfW, y: arrowBottom))
+        arrow.addLine(to: CGPoint(x: cx - stemHalfW, y: arrowBottom))
+        arrow.addLine(to: CGPoint(x: cx - stemHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx - headHalfW, y: shoulderY))
+        arrow.closeSubpath()
+
+        let barWidth = width * 0.64
+        let barRect = CGRect(
+            x: cx - barWidth * 0.5,
+            y: topY + arrowHeight + gap,
+            width: barWidth,
+            height: barHeight
+        )
+        let barPath = roundedRectPath(barRect, radius: min(barHeight * 0.45, barWidth * 0.25))
+
+        ctx.setFillColor(color)
+        ctx.addPath(arrow)
+        ctx.fillPath()
+        ctx.addPath(barPath)
+        ctx.fillPath()
+    } else {
+        let inset = lineWidth * 0.5
+        let arrowTop = topY + inset
+        let arrowBottom = topY + arrowHeight - inset
+        let headHalfW = width * 0.5 - inset
+        let stemHalfW = width * 0.195
+        let shoulderY = arrowTop + (arrowBottom - arrowTop) * 0.58
+
+        let arrow = CGMutablePath()
+        arrow.move(to: CGPoint(x: cx, y: arrowTop))
+        arrow.addLine(to: CGPoint(x: cx + headHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx + stemHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx + stemHalfW, y: arrowBottom))
+        arrow.addLine(to: CGPoint(x: cx - stemHalfW, y: arrowBottom))
+        arrow.addLine(to: CGPoint(x: cx - stemHalfW, y: shoulderY))
+        arrow.addLine(to: CGPoint(x: cx - headHalfW, y: shoulderY))
+        arrow.closeSubpath()
+
+        let barCenterY = topY + arrowHeight + gap + barHeight * 0.5
+        let barHalfSpan = stemHalfW + 3.0
+
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(lineWidth)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+
+        ctx.addPath(arrow)
+        ctx.strokePath()
+
+        ctx.move(to: CGPoint(x: cx - barHalfSpan, y: barCenterY))
+        ctx.addLine(to: CGPoint(x: cx + barHalfSpan, y: barCenterY))
+        ctx.strokePath()
+    }
+}
+
 // MARK: - Icon renderer (design space 1024 x 1024, origin top-left, y down)
 
 private func drawIcon(in ctx: CGContext, pixelSize: CGFloat) {
     let tiny = pixelSize <= 16.5
     let small = pixelSize <= 32.5
     let compact = pixelSize <= 64.5
+    let pxScale = pixelSize / 1024.0
 
     ctx.saveGState()
     ctx.translateBy(x: 0, y: pixelSize)
-    ctx.scaleBy(x: pixelSize / 1024.0, y: -pixelSize / 1024.0)
+    ctx.scaleBy(x: pxScale, y: -pxScale)
     defer { ctx.restoreGState() }
 
-    // ---------------------------------------------------------------- Backdrop
+    // --------------------------------------------------------- 1. Silhouette
     let bodyRect = CGRect(x: 100, y: 100, width: 824, height: 824)
     let bodyPath = squirclePath(in: bodyRect, n: 5.0)
 
-    // Soft ambient shadow beneath the icon tile.
+    // Restrained macOS standard drop shadow.
+    // CGContext shadow offset/blur are evaluated in default (unflipped y-up) user space,
+    // so negative height casts downward and values are scaled to output pixels.
+    let shadowOffsetY = (tiny ? 6.0 : 14.0) * pxScale
+    let shadowBlur = (tiny ? 10.0 : 28.0) * pxScale
     ctx.saveGState()
     ctx.setShadow(
-        offset: CGSize(width: 0, height: tiny ? 10 : 18),
-        blur: tiny ? 14 : 40,
-        color: rgba(0.0, 0.01, 0.04, tiny ? 0.40 : 0.46)
+        offset: CGSize(width: 0, height: -shadowOffsetY),
+        blur: shadowBlur,
+        color: rgba(0, 0, 0, tiny ? 0.24 : 0.18)
     )
     ctx.addPath(bodyPath)
-    ctx.setFillColor(hex(0x0C1120))
+    ctx.setFillColor(hex(0xF3F3F6))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Tile fill: deep indigo slate gradient with cool glows.
+    // ----------------------------------------------- 2. Background surface
     ctx.saveGState()
     ctx.addPath(bodyPath)
     ctx.clip()
 
+    // 100% achromatic matte aluminum white vertical natural-light gradient.
     drawLinear(
         ctx,
         gradient([
-            (0.00, hex(0x313B6B)),
-            (0.42, hex(0x1C2448)),
-            (0.78, hex(0x10152B)),
-            (1.00, hex(0x090C18))
+            (0.00, hex(0xFAFAFC)),
+            (0.55, hex(0xF3F3F6)),
+            (1.00, hex(0xE8E8ED))
         ]),
         from: CGPoint(x: 512, y: 100),
         to: CGPoint(x: 512, y: 924)
     )
 
-    if !tiny {
-        drawRadial(
-            ctx,
-            gradient([
-                (0.00, rgba(0.32, 0.46, 1.00, small ? 0.34 : 0.44)),
-                (0.55, rgba(0.28, 0.36, 0.90, 0.14)),
-                (1.00, rgba(0.28, 0.36, 0.90, 0.00))
-            ]),
-            center: CGPoint(x: 318, y: 250),
-            radius: 560
-        )
-        drawRadial(
-            ctx,
-            gradient([
-                (0.00, rgba(0.42, 0.26, 0.86, small ? 0.22 : 0.32)),
-                (0.60, rgba(0.30, 0.20, 0.70, 0.08)),
-                (1.00, rgba(0.30, 0.20, 0.70, 0.00))
-            ]),
-            center: CGPoint(x: 800, y: 848),
-            radius: 520
-        )
-        // Soft top sheen.
-        drawLinear(
-            ctx,
-            gradient([
-                (0.00, rgba(1.0, 1.0, 1.0, 0.10)),
-                (0.40, rgba(1.0, 1.0, 1.0, 0.00))
-            ]),
-            from: CGPoint(x: 512, y: 100),
-            to: CGPoint(x: 512, y: 420)
-        )
-    }
-
-    // Bottom vignette for depth.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(0.0, 0.0, 0.0, 0.00)),
-            (1.00, rgba(0.0, 0.0, 0.0, 0.38))
-        ]),
-        from: CGPoint(x: 512, y: 640),
-        to: CGPoint(x: 512, y: 924)
-    )
-
-    // Luminous inner rim light (strong at top, fading toward bottom).
-    let rimPath = squirclePath(in: insetRect(bodyRect, by: 4), n: 5.0)
+    // Subtle inner top rim highlight (inset 2, lineWidth 2).
+    let innerTopRim = squirclePath(in: insetRect(bodyRect, by: 2), n: 5.0)
     ctx.saveGState()
-    ctx.setLineWidth(8)
-    ctx.addPath(rimPath)
+    ctx.setLineWidth(2.0)
+    ctx.addPath(innerTopRim)
     ctx.replacePathWithStrokedPath()
     ctx.clip()
     drawLinear(
         ctx,
         gradient([
-            (0.00, rgba(0.82, 0.90, 1.00, 0.52)),
-            (0.35, rgba(0.72, 0.82, 1.00, 0.16)),
-            (0.70, rgba(0.72, 0.82, 1.00, 0.04)),
-            (1.00, rgba(0.72, 0.82, 1.00, 0.10))
+            (0.00, rgba(1, 1, 1, 0.90)),
+            (0.50, rgba(1, 1, 1, 0.0))
         ]),
-        from: CGPoint(x: 512, y: 104),
-        to: CGPoint(x: 512, y: 920)
-    )
-    ctx.restoreGState()
-    ctx.restoreGState()
-
-    // Crisp outer hairline.
-    ctx.saveGState()
-    ctx.addPath(bodyPath)
-    ctx.setLineWidth(2.5)
-    ctx.setStrokeColor(rgba(0.02, 0.03, 0.08, 0.55))
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // ---------------------------------------------------------------- Keycap
-    let faceRect = CGRect(x: 262, y: 318, width: 500, height: 356)
-    let faceRadius: CGFloat = 62
-    let baseRect = CGRect(x: 244, y: 340, width: 536, height: 392)
-    let baseRadius: CGFloat = 84
-
-    let facePath = roundedRectPath(faceRect, radius: faceRadius)
-    let basePath = roundedRectPath(baseRect, radius: baseRadius)
-
-    // Ambient glow behind the keycap.
-    ctx.saveGState()
-    ctx.addPath(bodyPath)
-    ctx.clip()
-    if !tiny {
-        drawLinear(
-            ctx,
-            gradient([
-                (0.00, rgba(0.36, 0.50, 1.00, 0.00)),
-                (0.50, rgba(0.36, 0.50, 1.00, small ? 0.14 : 0.20)),
-                (1.00, rgba(0.36, 0.50, 1.00, 0.00))
-            ]),
-            from: CGPoint(x: 512, y: 250),
-            to: CGPoint(x: 512, y: 800)
-        )
-    }
-
-    // Keycap drop shadow.
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: tiny ? 22 : 34),
-        blur: tiny ? 20 : 46,
-        color: rgba(0.0, 0.01, 0.05, 0.58)
-    )
-    ctx.addPath(basePath)
-    ctx.setFillColor(hex(0x3A4258))
-    ctx.fillPath()
-    ctx.restoreGState()
-    ctx.restoreGState()
-
-    // Keycap skirt (base body).
-    ctx.saveGState()
-    ctx.addPath(basePath)
-    ctx.clip()
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, hex(0xB9C0D2)),
-            (0.30, hex(0x8A93AA)),
-            (0.68, hex(0x646D86)),
-            (1.00, hex(0x434C64))
-        ]),
-        from: CGPoint(x: 512, y: 340),
-        to: CGPoint(x: 512, y: 732)
-    )
-    // Side falloff to round the skirt.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(0.05, 0.07, 0.14, 0.34)),
-            (0.10, rgba(0.05, 0.07, 0.14, 0.00)),
-            (0.90, rgba(0.05, 0.07, 0.14, 0.00)),
-            (1.00, rgba(0.05, 0.07, 0.14, 0.34))
-        ]),
-        from: CGPoint(x: 244, y: 536),
-        to: CGPoint(x: 780, y: 536)
-    )
-    // Bottom bounce light on the skirt lip.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(1.0, 1.0, 1.0, 0.00)),
-            (0.82, rgba(1.0, 1.0, 1.0, 0.05)),
-            (1.00, rgba(1.0, 1.0, 1.0, 0.20))
-        ]),
-        from: CGPoint(x: 512, y: 620),
-        to: CGPoint(x: 512, y: 732)
+        from: CGPoint(x: 512, y: 102),
+        to: CGPoint(x: 512, y: 922)
     )
     ctx.restoreGState()
 
-    ctx.saveGState()
-    ctx.addPath(roundedRectPath(insetRect(baseRect, by: 1.5), radius: baseRadius - 1.5))
-    ctx.setLineWidth(3)
-    ctx.setStrokeColor(rgba(0.95, 0.97, 1.0, 0.22))
-    ctx.strokePath()
-    ctx.restoreGState()
+    // ------------------------------------- 3. Inner 2D key surface hairline
+    if pixelSize >= 63.5 {
+        let innerRect = insetRect(bodyRect, by: 54)
+        let innerPath = squirclePath(in: innerRect, n: 5.0)
 
-    // Contact shadow cast by the face onto the skirt.
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: 16),
-        blur: 24,
-        color: rgba(0.04, 0.06, 0.12, 0.46)
-    )
-    ctx.addPath(facePath)
-    ctx.setFillColor(hex(0xDDE2EC))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Keycap face (light silver-anodized top surface).
-    ctx.saveGState()
-    ctx.addPath(facePath)
-    ctx.clip()
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, hex(0xFFFFFF)),
-            (0.38, hex(0xF7F9FC)),
-            (0.72, hex(0xE6EAF3)),
-            (1.00, hex(0xCFD6E5))
-        ]),
-        from: CGPoint(x: 512, y: 318),
-        to: CGPoint(x: 512, y: 674)
-    )
-    // Directional sheen from the upper-left.
-    if !tiny {
-        drawRadial(
-            ctx,
-            gradient([
-                (0.00, rgba(1.0, 1.0, 1.0, 0.55)),
-                (0.60, rgba(1.0, 1.0, 1.0, 0.10)),
-                (1.00, rgba(1.0, 1.0, 1.0, 0.00))
-            ]),
-            center: CGPoint(x: 372, y: 392),
-            radius: 340
-        )
-    }
-    // Concave top-left inner shading.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(0.14, 0.19, 0.32, 0.22)),
-            (0.55, rgba(0.14, 0.19, 0.32, 0.05)),
-            (1.00, rgba(0.14, 0.19, 0.32, 0.00))
-        ]),
-        from: CGPoint(x: 512, y: 318),
-        to: CGPoint(x: 512, y: 404)
-    )
-    // Soft bottom bounce inside the face.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(1.0, 1.0, 1.0, 0.00)),
-            (1.00, rgba(1.0, 1.0, 1.0, 0.55))
-        ]),
-        from: CGPoint(x: 512, y: 610),
-        to: CGPoint(x: 512, y: 674)
-    )
-    // Side wrapping shade.
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(0.20, 0.25, 0.40, 0.13)),
-            (0.08, rgba(0.20, 0.25, 0.40, 0.00)),
-            (0.92, rgba(0.20, 0.25, 0.40, 0.00)),
-            (1.00, rgba(0.20, 0.25, 0.40, 0.13))
-        ]),
-        from: CGPoint(x: 262, y: 496),
-        to: CGPoint(x: 762, y: 496)
-    )
-    ctx.restoreGState()
-
-    // Face rim: bright top edge tapering to a cool gray bottom edge.
-    ctx.saveGState()
-    ctx.addPath(roundedRectPath(insetRect(faceRect, by: 2), radius: faceRadius - 2))
-    ctx.setLineWidth(4)
-    ctx.replacePathWithStrokedPath()
-    ctx.clip()
-    drawLinear(
-        ctx,
-        gradient([
-            (0.00, rgba(1.0, 1.0, 1.0, 0.98)),
-            (0.45, rgba(1.0, 1.0, 1.0, 0.72)),
-            (0.80, rgba(0.72, 0.77, 0.88, 0.95)),
-            (1.00, rgba(0.55, 0.61, 0.74, 0.98))
-        ]),
-        from: CGPoint(x: 512, y: 318),
-        to: CGPoint(x: 512, y: 674)
-    )
-    ctx.restoreGState()
-
-    // ---------------------------------------------------------- Status LED dot
-    let ledCenter = CGPoint(
-        x: faceRect.minX + (small ? 52 : 48),
-        y: faceRect.minY + (small ? 50 : 46)
-    )
-    let ledRadius: CGFloat = small ? 23 : (compact ? 17 : 15)
-
-    if !tiny {
-        drawRadial(
-            ctx,
-            gradient([
-                (0.00, rgba(0.10, 0.92, 0.64, small ? 0.42 : 0.62)),
-                (0.45, rgba(0.08, 0.86, 0.60, small ? 0.10 : 0.20)),
-                (1.00, rgba(0.08, 0.86, 0.60, 0.00))
-            ]),
-            center: ledCenter,
-            radius: ledRadius * 3.4
-        )
-
-        let ledPath = CGPath(ellipseIn: CGRect(
-            x: ledCenter.x - ledRadius,
-            y: ledCenter.y - ledRadius,
-            width: ledRadius * 2,
-            height: ledRadius * 2
-        ), transform: nil)
-
+        // Flat subtle surface fill.
         ctx.saveGState()
-        ctx.addPath(ledPath)
+        ctx.addPath(innerPath)
         ctx.clip()
         drawLinear(
             ctx,
             gradient([
-                (0.00, hex(0x7BFFD2)),
-                (0.42, hex(0x1FD69B)),
-                (1.00, hex(0x078A60))
+                (0.00, hex(0xFDFDFE)),
+                (1.00, hex(0xF4F4F7))
             ]),
-            from: CGPoint(x: ledCenter.x, y: ledCenter.y - ledRadius),
-            to: CGPoint(x: ledCenter.x, y: ledCenter.y + ledRadius)
+            from: CGPoint(x: 512, y: innerRect.minY),
+            to: CGPoint(x: 512, y: innerRect.maxY)
         )
-        // Tiny specular highlight.
-        let hi = CGRect(
-            x: ledCenter.x - ledRadius * 0.52,
-            y: ledCenter.y - ledRadius * 0.60,
-            width: ledRadius * 0.62,
-            height: ledRadius * 0.42
-        )
-        ctx.setFillColor(rgba(1.0, 1.0, 1.0, 0.72))
-        ctx.fillEllipse(in: hi)
         ctx.restoreGState()
 
-        ctx.saveGState()
-        ctx.addPath(ledPath)
-        ctx.setLineWidth(1.8)
-        ctx.setStrokeColor(rgba(0.02, 0.34, 0.24, 0.50))
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
-
-    // ------------------------------------------------------------- Typography
-    let textCenter = CGPoint(x: faceRect.midX, y: faceRect.midY + 6)
-    let maxWidth: CGFloat = tiny ? 300 : (small ? 406 : (compact ? 380 : 356))
-    let gap: CGFloat = tiny ? 0 : 30
-
-    struct LegendItem {
-        let path: CGPath
-        let bounds: CGRect
-        let topColor: CGColor
-        let bottomColor: CGColor
-    }
-
-    let hangulFont = font(named: "AppleSDGothicNeo-ExtraBold", size: 184, fallbackWeight: .heavy)
-    let latinFont = systemFont(size: 190, weight: .heavy)
-    let slashFont = systemFont(size: 150, weight: .bold)
-
-    // At 16px the full legend collapses into noise, so the icon shows a single
-    // bold "A" that stays sharp at menu-bar / Finder list scale.
-    let rawItems: [(path: CGPath, top: CGColor, bottom: CGColor)]
-    if tiny {
-        let tinyLatin = systemFont(size: 316, weight: .heavy)
-        rawItems = [
-            (glyphPath(for: "A", font: tinyLatin), hex(0x0F1730), hex(0x2A3559))
-        ]
-    } else {
-        let slashTop = small || compact ? hex(0x5D6A86) : hex(0x6E7A96)
-        let slashBottom = small || compact ? hex(0x4A5670) : hex(0x58647F)
-        rawItems = [
-            (glyphPath(for: "한", font: hangulFont), hex(0x0F1730), hex(0x2A3559)),
-            (glyphPath(for: "/", font: slashFont), slashTop, slashBottom),
-            (glyphPath(for: "A", font: latinFont), hex(0x0F1730), hex(0x2A3559))
-        ]
-    }
-
-    var items: [LegendItem] = []
-    for raw in rawItems {
-        let bounds = raw.path.boundingBoxOfPath
-        if bounds.isNull || bounds.isEmpty { continue }
-        items.append(LegendItem(path: raw.path, bounds: bounds, topColor: raw.top, bottomColor: raw.bottom))
-    }
-
-    if !items.isEmpty {
-        let rawWidth = items.reduce(CGFloat(0)) { $0 + $1.bounds.width } + gap * CGFloat(items.count - 1)
-        let scale = min(1.0, maxWidth / rawWidth)
-
-        var combMinY = CGFloat.greatestFiniteMagnitude
-        var combMaxY = -CGFloat.greatestFiniteMagnitude
-        for item in items {
-            combMinY = min(combMinY, item.bounds.minY)
-            combMaxY = max(combMaxY, item.bounds.maxY)
-        }
-        let baselineY = textCenter.y + (combMaxY + combMinY) * 0.5 * scale
-        var cursorX = textCenter.x - rawWidth * scale * 0.5
-
-        // Letterpress highlight beneath the legends.
-        if !tiny && !small {
-            for item in items {
-                let drawX = cursorX - item.bounds.minX * scale
-                var t = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: drawX, ty: baselineY + 2.6)
-                if let placed = item.path.copy(using: &t) {
-                    ctx.addPath(placed)
-                }
-                cursorX += item.bounds.width * scale + gap * scale
-            }
-            ctx.setFillColor(rgba(1.0, 1.0, 1.0, 0.85))
-            ctx.fillPath()
-            cursorX = textCenter.x - rawWidth * scale * 0.5
-        }
-
-        // Main legend fill with a subtle vertical ink gradient.
-        let topY = textCenter.y + combMinY * scale - 6
-        let bottomY = textCenter.y + combMaxY * scale + 6
-        for item in items {
-            let drawX = cursorX - item.bounds.minX * scale
-            var t = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: drawX, ty: baselineY)
-            let placed = item.path.copy(using: &t)!
+        // Delicate 1.5px bottom bounce light hugging the lower groove.
+        var bounceTransform = CGAffineTransform(translationX: 0, y: 1.5)
+        if let bouncePath = innerPath.copy(using: &bounceTransform) {
             ctx.saveGState()
-            ctx.addPath(placed)
+            ctx.setLineWidth(1.5)
+            ctx.addPath(bouncePath)
+            ctx.replacePathWithStrokedPath()
             ctx.clip()
             drawLinear(
                 ctx,
                 gradient([
-                    (0.00, item.topColor),
-                    (1.00, item.bottomColor)
+                    (0.00, rgba(1, 1, 1, 0.0)),
+                    (0.75, rgba(1, 1, 1, 0.0)),
+                    (1.00, rgba(1, 1, 1, 0.72))
                 ]),
-                from: CGPoint(x: 0, y: topY),
-                to: CGPoint(x: 0, y: bottomY)
+                from: CGPoint(x: 512, y: innerRect.midY),
+                to: CGPoint(x: 512, y: innerRect.maxY + 2.0)
             )
             ctx.restoreGState()
-            cursorX += item.bounds.width * scale + gap * scale
         }
+
+        // Single hairline border.
+        ctx.saveGState()
+        ctx.addPath(innerPath)
+        ctx.setLineWidth(2.0)
+        ctx.setStrokeColor(rgba(0, 0, 0, 0.065))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    ctx.restoreGState() // end bodyPath clip
+
+    // Outer hairline border for contrast against light surfaces.
+    ctx.saveGState()
+    ctx.addPath(bodyPath)
+    ctx.setLineWidth(tiny ? 16.0 : (small ? 8.0 : 2.5))
+    ctx.setStrokeColor(rgba(0, 0, 0, 0.12))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // ----------------------------------------- 4. Caps Lock symbol & 5. Type
+    let inkColor = hex(0x18181B)
+
+    if tiny {
+        // 16px: Standalone bold geometric ⇪ silhouette centered on the tile.
+        drawCapsLockSymbol(
+            in: ctx,
+            center: CGPoint(x: 512, y: 512),
+            width: 430,
+            arrowHeight: 310,
+            gap: 64,
+            barHeight: 86,
+            lineWidth: 56,
+            color: inkColor,
+            filled: true
+        )
+        return
+    }
+
+    if !small {
+        // 64px–1024px: Subtle vector ⇪ in the upper-left corner of innerRect.
+        drawCapsLockSymbol(
+            in: ctx,
+            center: CGPoint(x: 256, y: 258),
+            width: 58,
+            arrowHeight: 46,
+            gap: 11,
+            barHeight: 9,
+            lineWidth: compact ? 11.0 : 8.5,
+            color: hex(0x86868B),
+            filled: false
+        )
+    }
+
+    // Swiss monochrome hero typography: "한 | A"
+    let hangulFont = font(named: "AppleSDGothicNeo-Bold", size: 240, fallbackWeight: .bold)
+    let latinFont = systemFont(size: 248, weight: .bold)
+
+    let hangulPath = glyphPath(for: "한", font: hangulFont)
+    let latinPath = glyphPath(for: "A", font: latinFont)
+
+    let hangulBounds = hangulPath.boundingBoxOfPath
+    let latinBounds = latinPath.boundingBoxOfPath
+    guard !hangulBounds.isNull, !hangulBounds.isEmpty,
+          !latinBounds.isNull, !latinBounds.isEmpty else {
+        return
+    }
+
+    // Optically match "A" height to 0.94× the height of "한".
+    let refHeight = hangulBounds.height
+    let latinOptScale = (refHeight * 0.94) / latinBounds.height
+    let hangulWidth = hangulBounds.width
+    let latinWidth = latinBounds.width * latinOptScale
+
+    let dividerWidth: CGFloat = small ? 16.0 : (compact ? 13.0 : 10.0)
+    let dividerHeight: CGFloat = refHeight * 0.76
+    let gap: CGFloat = small ? 36.0 : 44.0
+    let maxWidth: CGFloat = small ? 620.0 : 520.0
+    let centerY: CGFloat = small ? 512.0 : 556.0
+    let centerX: CGFloat = 512.0
+
+    let rawWidth = hangulWidth + gap + dividerWidth + gap + latinWidth
+    // For 32px, scale up to fill maxWidth; for 64px+, preserve native size unless wider than maxWidth.
+    let scale = small ? (maxWidth / rawWidth) : min(1.0, maxWidth / rawWidth)
+
+    let totalWidth = rawWidth * scale
+    let startX = centerX - totalWidth * 0.5
+
+    // Place "한" centered vertically at centerY.
+    let hangulTargetX = startX
+    var hangulTransform = CGAffineTransform(
+        a: scale, b: 0,
+        c: 0, d: -scale,
+        tx: hangulTargetX - hangulBounds.minX * scale,
+        ty: centerY + hangulBounds.midY * scale
+    )
+    if let placedHangul = hangulPath.copy(using: &hangulTransform) {
+        ctx.saveGState()
+        ctx.addPath(placedHangul)
+        ctx.setFillColor(inkColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    // Place vertical hairline divider centered vertically at centerY.
+    let dividerX = startX + (hangulWidth + gap) * scale
+    let scaledDivW = dividerWidth * scale
+    let scaledDivH = dividerHeight * scale
+    let dividerRect = CGRect(
+        x: dividerX,
+        y: centerY - scaledDivH * 0.5,
+        width: scaledDivW,
+        height: scaledDivH
+    )
+    ctx.saveGState()
+    ctx.addPath(roundedRectPath(dividerRect, radius: scaledDivW * 0.5))
+    ctx.setFillColor(hex(0xC7C7CC))
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Place "A" centered vertically at centerY (exact midY alignment with "한").
+    let latinTotalScale = latinOptScale * scale
+    let latinTargetX = dividerX + (dividerWidth + gap) * scale
+    var latinTransform = CGAffineTransform(
+        a: latinTotalScale, b: 0,
+        c: 0, d: -latinTotalScale,
+        tx: latinTargetX - latinBounds.minX * latinTotalScale,
+        ty: centerY + latinBounds.midY * latinTotalScale
+    )
+    if let placedLatin = latinPath.copy(using: &latinTransform) {
+        ctx.saveGState()
+        ctx.addPath(placedLatin)
+        ctx.setFillColor(inkColor)
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 }
 

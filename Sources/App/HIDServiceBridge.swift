@@ -15,6 +15,7 @@ final class HIDServiceBridge {
         var runningCompetingApps: [String]
         var foreignCapsLockUserMappings: [KeyMappingEntry]
         var suspendedExternalMappingDevices: [String]
+        var hasStaleByHostCapsLockResidue: Bool
     }
 
     struct ApplyOutcome: Sendable {
@@ -49,6 +50,7 @@ final class HIDServiceBridge {
 
     private static let srcKey = "HIDKeyboardModifierMappingSrc"
     private static let dstKey = "HIDKeyboardModifierMappingDst"
+    private static let modifierMappingKeyPrefix = "com.apple.keyboard.modifiermapping."
 
     private(set) var activeUndoRecords: [UInt64: MappingUndoRecord] = [:]
     private(set) var unconfirmedRestoreRecords: [UInt64: MappingUndoRecord] = [:]
@@ -441,6 +443,190 @@ final class HIDServiceBridge {
         return combined.values.sorted { $0.serviceRegistryID < $1.serviceRegistryID }
     }
 
+    /// Function-key virtual key codes currently consumed as the destination of a local
+    /// keyboard's `UserKeyMapping` (for example Apple media keys mapped to F16/F17/F18).
+    /// CapSnap's own managed Caps Lock entry is excluded so it never occupies itself.
+    func occupiedFunctionKeyCodesFromUserKeyMappings(bootSessionUUID: String? = nil) -> Set<UInt16> {
+        let keyCodeByUsage = Dictionary(
+            uniqueKeysWithValues: TargetFunctionKey.allCases.map { ($0.hidUsage, $0.virtualKeyCode) }
+        )
+        guard let client = createEventSystemClient(),
+              case .success(let keyboards, _, _) = copyLocalKeyboards(using: client) else {
+            return []
+        }
+
+        var occupied = Set<UInt16>()
+        for keyboard in keyboards {
+            let undo = activeUndoRecords[keyboard.registryID]
+                ?? unconfirmedRestoreRecords[keyboard.registryID]
+            let ownedManaged: KeyMappingEntry? = {
+                guard let undo else { return nil }
+                if let bootSessionUUID, undo.bootSessionUUID != bootSessionUUID {
+                    return nil
+                }
+                return undo.managedEntry
+            }()
+
+            for entry in readUserKeyMappings(from: keyboard.service) {
+                if entry == ownedManaged { continue }
+                if let keyCode = keyCodeByUsage[entry.dst] {
+                    occupied.insert(keyCode)
+                }
+            }
+        }
+        return occupied
+    }
+
+    /// Safely removes only Caps Lock modifier-mapping entries from ByHost
+    /// `com.apple.keyboard.modifiermapping.*` keys when no live HID keyboard reports an active
+    /// `HIDKeyboardModifierMappingPairs` Caps Lock remap (for example FOCD residue).
+    @discardableResult
+    func clearCapsLockModifierMapping() -> Bool {
+        guard let client = createEventSystemClient(),
+              case .success(let keyboards, _, _) = copyLocalKeyboards(using: client) else {
+            return false
+        }
+        guard !keyboards.contains(where: { serviceHasCapsLockModifierMapping($0.service) }) else {
+            return false
+        }
+
+        var didChange = false
+        let prefix = Self.modifierMappingKeyPrefix
+
+        if let keyList = CFPreferencesCopyKeyList(
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost
+        ) as? [String] {
+            for key in keyList where key.hasPrefix(prefix) {
+                guard let pairs = CFPreferencesCopyValue(
+                    key as CFString,
+                    kCFPreferencesAnyApplication,
+                    kCFPreferencesCurrentUser,
+                    kCFPreferencesCurrentHost
+                ) as? [[String: Any]] else {
+                    continue
+                }
+                let remaining = removingCapsLockEntries(from: pairs)
+                guard remaining.count != pairs.count else { continue }
+
+                if remaining.isEmpty {
+                    CFPreferencesSetValue(
+                        key as CFString,
+                        nil,
+                        kCFPreferencesAnyApplication,
+                        kCFPreferencesCurrentUser,
+                        kCFPreferencesCurrentHost
+                    )
+                } else {
+                    let serialized = remaining.map { pair -> NSDictionary in
+                        var filtered: [String: Any] = [:]
+                        if let src = pair[Self.srcKey] { filtered[Self.srcKey] = src }
+                        if let dst = pair[Self.dstKey] { filtered[Self.dstKey] = dst }
+                        for (field, value) in pair where field != Self.srcKey && field != Self.dstKey {
+                            filtered[field] = value
+                        }
+                        return filtered as NSDictionary
+                    }
+                    CFPreferencesSetValue(
+                        key as CFString,
+                        serialized as CFArray,
+                        kCFPreferencesAnyApplication,
+                        kCFPreferencesCurrentUser,
+                        kCFPreferencesCurrentHost
+                    )
+                }
+                didChange = true
+            }
+        }
+
+        // Also clean legacy standalone ByHost plist files for the same keys when present.
+        didChange = clearStandaloneByHostModifierFiles() || didChange
+
+        if didChange {
+            _ = CFPreferencesSynchronize(
+                kCFPreferencesAnyApplication,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesCurrentHost
+            )
+        }
+
+        return !byHostHasCapsLockModifierEntry()
+    }
+
+    private func clearStandaloneByHostModifierFiles() -> Bool {
+        let prefix = Self.modifierMappingKeyPrefix
+        let byHostDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences/ByHost", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: byHostDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return false
+        }
+
+        var didChange = false
+        for url in files {
+            let filename = url.lastPathComponent
+            guard filename.hasPrefix(prefix), filename.hasSuffix(".plist") else { continue }
+            guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else { continue }
+
+            var updatedDict = dict
+            var fileChanged = false
+            for (key, value) in dict {
+                guard let pairs = value as? [[String: Any]] else { continue }
+                let remaining = removingCapsLockEntries(from: pairs)
+                guard remaining.count != pairs.count else { continue }
+                updatedDict[key] = remaining
+                fileChanged = true
+            }
+            guard fileChanged else { continue }
+
+            if let data = try? PropertyListSerialization.data(
+                fromPropertyList: updatedDict,
+                format: .binary,
+                options: 0
+            ) {
+                if (try? data.write(to: url, options: .atomic)) != nil {
+                    didChange = true
+                }
+            }
+        }
+        return didChange
+    }
+
+    private func byHostHasCapsLockModifierEntry() -> Bool {
+        let prefix = Self.modifierMappingKeyPrefix
+        if let keyList = CFPreferencesCopyKeyList(
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost
+        ) as? [String] {
+            for key in keyList where key.hasPrefix(prefix) {
+                guard let pairs = CFPreferencesCopyValue(
+                    key as CFString,
+                    kCFPreferencesAnyApplication,
+                    kCFPreferencesCurrentUser,
+                    kCFPreferencesCurrentHost
+                ) as? [[String: Any]] else {
+                    continue
+                }
+                if pairsContainCapsLockRemap(pairs) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func removingCapsLockEntries(from pairs: [[String: Any]]) -> [[String: Any]] {
+        pairs.filter { pair in
+            guard let entry = parseMappingPair(pair) else { return true }
+            return entry.src != HIDUsage.capsLock
+        }
+    }
+
     // MARK: - Hardware Caps Lock State
 
     func readHardwareCapsLockState() -> Bool {
@@ -518,8 +704,12 @@ final class HIDServiceBridge {
         var foreignMappings: [KeyMappingEntry] = []
         var foreignMappingsSeen = Set<KeyMappingEntry>()
         var karabinerVirtualPresent = isKarabinerVirtualKeyboardInRegistry()
+        var liveHasCapsLockModifierRemap = false
 
-        let watchedUsages = Set(targetKeys.map(\.hidUsage)).union([HIDUsage.capsLock])
+        let watchedTargetUsages = Set(targetKeys.map(\.hidUsage))
+        func isConflictCandidate(_ entry: KeyMappingEntry) -> Bool {
+            entry.src == HIDUsage.capsLock || watchedTargetUsages.contains(entry.dst)
+        }
 
         func recordModifierDevice(_ name: String) {
             if modifierDevicesSeen.insert(name).inserted {
@@ -548,6 +738,7 @@ final class HIDServiceBridge {
 
                 // 1. Live HIDKeyboardModifierMappingPairs check
                 if serviceHasCapsLockModifierMapping(keyboard.service) {
+                    liveHasCapsLockModifierRemap = true
                     recordModifierDevice(keyboard.productName)
                 }
 
@@ -558,17 +749,16 @@ final class HIDServiceBridge {
                     : nil
                 let preExisting = preExistingForeignMappings[keyboard.registryID] ?? []
 
-                for entry in preExisting where watchedUsages.contains(entry.src) || watchedUsages.contains(entry.dst) {
+                for entry in preExisting where isConflictCandidate(entry) {
                     recordForeignMapping(entry)
                 }
 
-                for replaced in undo?.replacedEntries ?? []
-                    where watchedUsages.contains(replaced.src) || watchedUsages.contains(replaced.dst) {
+                for replaced in undo?.replacedEntries ?? [] where isConflictCandidate(replaced) {
                     recordForeignMapping(replaced)
                 }
 
                 for conflictEntry in externalConflictEntriesByDevice[keyboard.registryID] ?? []
-                    where watchedUsages.contains(conflictEntry.src) || watchedUsages.contains(conflictEntry.dst) {
+                    where isConflictCandidate(conflictEntry) {
                     recordForeignMapping(conflictEntry)
                 }
 
@@ -577,7 +767,7 @@ final class HIDServiceBridge {
                     if entry == activeOwnedManaged && !preExisting.contains(entry) {
                         continue
                     }
-                    if watchedUsages.contains(entry.src) || watchedUsages.contains(entry.dst) {
+                    if isConflictCandidate(entry) {
                         recordForeignMapping(entry)
                     }
                 }
@@ -585,7 +775,10 @@ final class HIDServiceBridge {
         }
 
         // 3. ByHost com.apple.keyboard.modifiermapping.* inspection
-        for deviceName in detectByHostModifierMappedDevices(connectedVIDPIDToName: connectedVIDPIDToName) {
+        let byHostInspection = inspectByHostModifierMappings(
+            connectedVIDPIDToName: connectedVIDPIDToName
+        )
+        for deviceName in byHostInspection.devices {
             recordModifierDevice(deviceName)
         }
 
@@ -595,7 +788,9 @@ final class HIDServiceBridge {
             karabinerVirtualKeyboardPresent: karabinerVirtualPresent,
             runningCompetingApps: detectRunningCompetingApps(),
             foreignCapsLockUserMappings: foreignMappings,
-            suspendedExternalMappingDevices: Array(suspendedExternalDevices.values).sorted()
+            suspendedExternalMappingDevices: Array(suspendedExternalDevices.values).sorted(),
+            hasStaleByHostCapsLockResidue: !liveHasCapsLockModifierRemap
+                && byHostInspection.hasCapsLockToNoEventResidue
         )
     }
 
@@ -743,15 +938,21 @@ final class HIDServiceBridge {
         var entries: [KeyMappingEntry] = []
         entries.reserveCapacity(pairs.count)
         for pair in pairs {
-            guard let srcNum = pair[Self.srcKey] as? NSNumber,
-                  let dstNum = pair[Self.dstKey] as? NSNumber else {
-                continue
+            if let entry = parseMappingPair(pair) {
+                entries.append(entry)
             }
-            let src = UInt64(bitPattern: srcNum.int64Value)
-            let dst = UInt64(bitPattern: dstNum.int64Value)
-            entries.append(KeyMappingEntry(src: src, dst: dst))
         }
         return entries
+    }
+
+    private func parseMappingPair(_ pair: [String: Any]) -> KeyMappingEntry? {
+        guard let srcNum = pair[Self.srcKey] as? NSNumber,
+              let dstNum = pair[Self.dstKey] as? NSNumber else {
+            return nil
+        }
+        let src = UInt64(bitPattern: srcNum.int64Value)
+        let dst = UInt64(bitPattern: dstNum.int64Value)
+        return KeyMappingEntry(src: src, dst: dst)
     }
 
     // MARK: - Conflict Detection Helpers
@@ -772,14 +973,21 @@ final class HIDServiceBridge {
         return false
     }
 
-    private func detectByHostModifierMappedDevices(
+    private func inspectByHostModifierMappings(
         connectedVIDPIDToName: [String: String]
-    ) -> [String] {
+    ) -> (devices: [String], hasCapsLockToNoEventResidue: Bool) {
         var matchedDevices: [String] = []
-        let prefix = "com.apple.keyboard.modifiermapping."
+        var hasCapsLockToNoEventResidue = false
+        let prefix = Self.modifierMappingKeyPrefix
 
         func inspectMappingKey(_ key: String, pairs: [[String: Any]]) {
-            guard key.hasPrefix(prefix), pairsContainCapsLockRemap(pairs) else { return }
+            guard key.hasPrefix(prefix) else { return }
+            if parseMappingPairs(pairs).contains(where: {
+                $0.src == HIDUsage.capsLock && $0.dst == HIDUsage.noEvent
+            }) {
+                hasCapsLockToNoEventResidue = true
+            }
+            guard pairsContainCapsLockRemap(pairs) else { return }
             let suffix = String(key.dropFirst(prefix.count))
             if suffix.hasPrefix("0-0-") || suffix == "0-0" {
                 matchedDevices.append("전체 키보드 (시스템 보조 키)")
@@ -833,7 +1041,7 @@ final class HIDServiceBridge {
             }
         }
 
-        return matchedDevices
+        return (matchedDevices, hasCapsLockToNoEventResidue)
     }
 
     private func isKarabinerProductName(_ name: String) -> Bool {

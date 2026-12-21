@@ -188,4 +188,88 @@ struct SwitchModeResolverTests {
         #expect(result.requiresPostEventPermission == false)
         #expect(result.fallbackReason?.contains("slot 60") == true)
     }
+
+    @Test("macOS factory default slots 60 and 61 do not block Tier 0")
+    func factoryDefaultSlotsAllowTier0() {
+        let slot60Spec = SymbolicHotKeyPlanner.factoryDefaultSpec(for: .selectPrevious)
+        let slot61Spec = SymbolicHotKeyPlanner.factoryDefaultSpec(for: .selectNext)
+        let slot60Occupied = SymbolicHotKeyPlanner.isOccupiedByOther(
+            slot: .selectPrevious,
+            spec: slot60Spec,
+            isManagedByCapSnap: false
+        )
+        let slot61Occupied = SymbolicHotKeyPlanner.isOccupiedByOther(
+            slot: .selectNext,
+            spec: slot61Spec,
+            isManagedByCapSnap: false
+        )
+        #expect(!slot60Occupied)
+        #expect(!slot61Occupied)
+
+        let result = SwitchModeResolver.resolve(
+            enabledInputSourceCount: 2,
+            capsBehavior: .shiftCapsLock,
+            occupiedHotKeyKeyCodes: [],
+            slot61OccupiedByOther: slot61Occupied,
+            slot60OccupiedByOther: slot60Occupied,
+            hasPostEventPermission: false
+        )
+        #expect(result.tier == .tier0KernelDirect(targetKey: .f19, symbolicHotKeyID: 61))
+        #expect(result.requiresPostEventPermission == false)
+    }
+
+    @Test("Custom Cmd+Opt+K on slot 61 remains protected as external occupancy")
+    func customSlot61ShortcutIsProtected() {
+        let cmdOptK = SymbolicHotKeySpec(
+            enabled: true,
+            charCode: 107,
+            keyCode: 40,
+            modifiers: 1572864
+        )
+        let slot61Occupied = SymbolicHotKeyPlanner.isOccupiedByOther(
+            slot: .selectNext,
+            spec: cmdOptK,
+            isManagedByCapSnap: false
+        )
+        #expect(slot61Occupied)
+
+        let blocked = SwitchModeResolver.resolve(
+            enabledInputSourceCount: 2,
+            capsBehavior: .shiftCapsLock,
+            occupiedHotKeyKeyCodes: [],
+            slot61OccupiedByOther: slot61Occupied,
+            hasPostEventPermission: false
+        )
+        guard case .unavailable = blocked.tier else {
+            Issue.record("Expected .unavailable when slot 61 has a custom shortcut, got \(blocked.tier)")
+            return
+        }
+
+        let tier1 = SwitchModeResolver.resolve(
+            enabledInputSourceCount: 2,
+            capsBehavior: .shiftCapsLock,
+            occupiedHotKeyKeyCodes: [],
+            slot61OccupiedByOther: slot61Occupied,
+            hasPostEventPermission: true
+        )
+        #expect(tier1.tier == .tier1PulseBridge(triggerKey: .f19, pulseKey: .f18, symbolicHotKeyID: 60))
+    }
+
+    @Test("Media keys mapped to F16/F17/F18 leave F19 free for Tier 0")
+    func mediaKeyDestinationsKeepF19Available() {
+        let occupied: Set<UInt16> = [
+            TargetFunctionKey.f16.virtualKeyCode,
+            TargetFunctionKey.f17.virtualKeyCode,
+            TargetFunctionKey.f18.virtualKeyCode,
+        ]
+        let result = SwitchModeResolver.resolve(
+            enabledInputSourceCount: 2,
+            capsBehavior: .shiftCapsLock,
+            occupiedHotKeyKeyCodes: occupied,
+            slot61OccupiedByOther: false,
+            hasPostEventPermission: false
+        )
+        #expect(result.tier == .tier0KernelDirect(targetKey: .f19, symbolicHotKeyID: 61))
+        #expect(result.requiresPostEventPermission == false)
+    }
 }
