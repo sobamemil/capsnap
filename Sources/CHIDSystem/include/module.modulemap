@@ -1,0 +1,4 @@
+module CHIDSystem {
+    umbrella header "CHIDSystem.h"
+    export *
+}
