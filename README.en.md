@@ -117,7 +117,7 @@ Default mode (two Korean/English input sources) requires no extra permissions. E
 
 On double-switching or unresponsive input, CapSnap checks four common causes:
 
-1. Remapped Modifier Keys in System Settings or a leftover `hidutil` LaunchAgent (`UserKeyMapping`, e.g. `FOCD`)
+1. Remapped Modifier Keys in System Settings or a leftover `hidutil` LaunchAgent (`UserKeyMapping`)
 2. Active `Karabiner-Elements` virtual HID daemons (`karabiner_grabber`, `Karabiner-VirtualHIDDevice`)
 3. Another Korean/English switcher bound to the same key
 4. macOS built-in `Use Caps Lock to switch to and from ABC` option enabled
@@ -183,8 +183,6 @@ Outputs `dist/CapSnap.app` and `dist/CapSnap-1.0.0.dmg`.
 
 </details>
 
-## Credits & License
-
-Built with reference to `gksdud`, `keystone`, `FOCD`, `hankey`, `HangulKeyChanger`, `macism`, and `kawa`.
+## License
 
 MIT License. Copyright (c) 2026 sobamemil (SobaLabs). See [LICENSE](LICENSE).

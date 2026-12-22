@@ -117,7 +117,7 @@ macOS는 짧은 탭과 대문자 잠금용 길게 누르기를 구분하려고 C
 
 이중 전환이나 무응답 시 흔한 원인 4가지를 자동으로 검사합니다.
 
-1. 시스템 설정 보조 키 변경 또는 잔류 `hidutil` LaunchAgent(`UserKeyMapping`, 예: `FOCD`)
+1. 시스템 설정 보조 키 변경 또는 잔류 `hidutil` LaunchAgent(`UserKeyMapping`)
 2. `Karabiner-Elements` 가상 키보드 데몬(`karabiner_grabber`, `Karabiner-VirtualHIDDevice`) 실행 여부
 3. 동일 키를 점유하는 다른 한영 전환 앱 동시 실행
 4. macOS 기본 `Caps Lock 키로 ABC 입력 소스 전환` 옵션 활성화
@@ -183,8 +183,6 @@ VERSION=1.0.0 ./Scripts/release.sh
 
 </details>
 
-## 참고 및 라이선스
-
-`gksdud`, `keystone`, `FOCD`, `hankey`, `HangulKeyChanger`, `macism`, `kawa`의 구현을 참고하여 제작했습니다.
+## 라이선스
 
 MIT License. Copyright (c) 2026 sobamemil (SobaLabs). [LICENSE](LICENSE).
