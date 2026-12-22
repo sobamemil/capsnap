@@ -19,7 +19,7 @@ Caps Lock을 누르는 순간, 한영이 바뀝니다.
 
 </div>
 
-CapSnap is a lightweight open source macOS menu bar utility that switches between Korean and English input sources on Caps Lock key-down. The default two-source Korean and English setup needs no additional permissions. If you enable Japanese, Chinese, or any third input source, or turn on the 400ms hold option, CapSnap runs through the multi-source Tier 1 path, which requires Event Posting permission (`CGPreflightPostEventAccess`).
+CapSnap is a lightweight open source macOS menu bar utility that switches between Korean and English input sources on Caps Lock key-down. The default two-source Korean and English setup needs no additional permissions. If you enable Japanese, Chinese, or any third input source, or turn on the 400ms hold option, CapSnap runs in Extended mode, which requires Event Posting permission (`CGPreflightPostEventAccess`).
 
 ## Installation
 
@@ -48,7 +48,7 @@ The macOS default waits to tell a long Caps Lock press apart from a switch. CapS
 | Switch indicator | System default | Seven styles |
 | Extra permissions | None | None |
 
-> The default setup with two Korean and English input sources needs no additional permissions. Extended modes such as three or more input sources or the 400ms hold option require Event Posting permission (`CGPreflightPostEventAccess`). Input Monitoring is not used.
+> The default setup with two Korean and English input sources needs no additional permissions. Extended mode, such as three or more input sources or the 400ms hold option, requires Event Posting permission (`CGPreflightPostEventAccess`). Input Monitoring is not used.
 
 ## Settings and key features
 
@@ -64,17 +64,17 @@ The macOS default waits to tell a long Caps Lock press apart from a switch. CapS
 
 <details><summary>How does it switch without permissions?</summary>
 
-**Default path (Tier 0)**
+**Default mode**
 
 - Applies a kernel HID level `Caps Lock -> F19` (`0x700000039 -> 0x70000006E`) mapping in-process through `IOHIDEventSystemClient` and wires it directly to the macOS system input source switch shortcut (Symbolic HotKey `61`).
 - No global `CGEventTap` is installed. The default setup requires neither Accessibility nor Input Monitoring permission.
-- Switches on key-down through the OS kernel and WindowServer path instead of waiting for key-up, with no artificial delay.
-- In Secure Event Input contexts such as password fields, system authentication dialogs, and terminal `sudo` prompts, a plain Tier 0 Caps Lock press is handled directly by the OS through the kernel HID mapping and symbolic hotkey `61`, so it is not blocked by an event tap. `Shift` overlap correction and the Tier 1 path fall back to the `@MainActor` `TISSelectInputSource` path instead of `CGEvent` pulses during secure input.
+- Switches when the key goes down instead of waiting for key-up, through the OS kernel and WindowServer path with no extra delay.
+- In Secure Event Input contexts such as password fields, system authentication dialogs, and terminal `sudo` prompts, a plain Caps Lock press in Default mode is handled directly by the OS through the kernel HID mapping and system shortcut `61`, so it is not blocked by an event tap. `Shift` overlap correction and Extended mode fall back to the `@MainActor` `TISSelectInputSource` path instead of `CGEvent` pulses during secure input.
 - CapSnap does not intercept keyboard input through a global event tap.
 
-**Tier 0 and Tier 1 comparison**
+**Default mode and Extended mode compared**
 
-| | Tier 0 (default) | Tier 1 (extended) |
+| | Default mode | Extended mode |
 | :--- | :--- | :--- |
 | Conditions | Two Korean and English input sources with `Shift + Caps Lock` or uppercase lock off (slot `61` unoccupied) | Three or more input sources, `400ms hold`, or slot `61` occupied externally (slot `60` unoccupied and Event Posting permission approved) |
 | Switching path | Kernel HID (`Caps Lock -> F19` or another unoccupied function key) wired directly to macOS shortcut `61`. Only `Shift` overlap correction receives Carbon events for a pulse or falls back to the `@MainActor` `TIS` path. | Kernel HID trigger key mapping plus Carbon `RegisterEventHotKey`. With two input sources, `CGEvent` pulses trigger shortcut `60`. With three or more sources, `InputSourceSelectionTracker` (tracks the Korean and Latin pair or the top two MRU sources) switches directly through `@MainActor` `TISSelectInputSource`. |
@@ -93,10 +93,10 @@ The macOS default waits to tell a long Caps Lock press apart from a switch. CapS
 **Preventing stuck uppercase and defending against Shift overlap**
 
 - Caps Lock pressed alone during normal typing does not turn on uppercase lock.
-- Three uppercase lock policies are available. `Shift + Caps Lock` (default, Tier 0), uppercase lock off (Tier 0), and `400ms hold` (uppercase lock only on a long press, which needs the Tier 1 Event Posting permission).
+- Three uppercase lock policies are available. `Shift + Caps Lock` (default, Default mode), uppercase lock off (Default mode), and `400ms hold` (uppercase lock only on a long press, which needs Event Posting permission in Extended mode).
 - CapSnap distinguishes the Shift overlap window, where Caps Lock is pressed right after typing an uppercase letter before the finger fully leaves Shift. In that window it prevents uppercase lock from misfiring instead of switching input sources.
 
-**Polling-free recovery**
+**Recovery without polling**
 
 - There is no polling loop that calls `hidutil` or another process every second.
 - Only event-driven notifications are observed. `IORegistry` notifications for HID device attach and detach, `NSWorkspace` wake from sleep, and screen unlock.
@@ -117,12 +117,12 @@ CapSnap diagnoses the four common causes of double switches or ignored mappings.
 
 CapSnap relies on system frameworks and some private interfaces, so OS, hardware, and system policy limits apply.
 
-- **Three or more input sources and 400ms hold:** activating Japanese, Chinese, or any third input source alongside Korean and English, or choosing the `400ms hold` uppercase lock policy, cannot be handled by Tier 0 hotkey cycling alone. CapSnap uses the Tier 1 path, which requires Event Posting permission (`CGPreflightPostEventAccess`). With three or more sources active, `InputSourceSelectionTracker` tracks the recently used Korean and Latin pair (or the top two MRU input sources) so switching does not drift into a third language, and switches deterministically through `@MainActor` `TISSelectInputSource`. When `400ms hold` is confirmed, CapSnap restores the previous original input source ID directly. Input Monitoring is not used. Behavior with each language can still vary with the system input source setup and how an app handles text input.
+- **Three or more input sources and 400ms hold:** activating Japanese, Chinese, or any third input source alongside Korean and English, or choosing the `400ms hold` uppercase lock policy, cannot be handled by hotkey cycling in Default mode alone. CapSnap uses Extended mode, which requires Event Posting permission (`CGPreflightPostEventAccess`). With three or more sources active, `InputSourceSelectionTracker` tracks the recently used Korean and Latin pair (or the top two most recently used input sources) so switching does not drift into a third language, then switches directly to the intended source through `@MainActor` `TISSelectInputSource`. When `400ms hold` is confirmed, CapSnap restores the previous original input source ID directly. Input Monitoring is not used. Behavior with each language can still vary with the system input source setup and how an app handles text input.
 - **Bluetooth keyboard physical LEDs:** mapping Caps Lock to `F19` at the kernel HID level suppresses the unnecessary Caps Lock LED on built-in MacBook keyboards and most wired keyboards. Some Bluetooth keyboards toggle their physical LED in firmware when the key switch is pressed, independent of the OS HID LED report, so the physical LED may not match the actual uppercase state.
 - **Per-app input caches:** if macOS `Automatically switch to a document's input source` is enabled, or some cross-platform apps, games, and remote desktop clients cache their own input context, the menu bar state and the app's internal input state can lag by one beat right after focus changes.
-- **Hotkey slots 61 and 60 and function key protection:** Tier 0 uses system shortcut `61` (select the next source from the input menu). Tier 1 uses `60` (select the previous input source) and an automatically selected candidate function key in priority order (`F19`, `F18`, `F17`, `F16`, `F13`). If external shortcuts occupy both slots `61` and `60`, or every candidate function key is taken, CapSnap does not overwrite existing user shortcuts. It holds the mapping and explains the conflict in diagnostics.
+- **Hotkey slots 61 and 60 and function key protection:** Default mode uses system shortcut `61` (select the next source from the input menu). Extended mode uses `60` (select the previous input source) and an automatically selected candidate function key in priority order (`F19`, `F18`, `F17`, `F16`, `F13`). If external shortcuts occupy both slots `61` and `60`, or every candidate function key is taken, CapSnap does not overwrite existing user shortcuts. It holds the mapping and explains the conflict in diagnostics.
 - **Private and nonstandard interfaces:** CapSnap uses interfaces that are not declared in public SDK headers or live in private paths. `IOHIDEventSystemClientCreate` exists in IOKit.framework but is not declared in public headers, so it is declared in a separate C bridge. `CGSGetSymbolicHotKeyValue` and `CGSIsSymbolicHotKeyEnabled` are resolved dynamically through `dlsym`, and `/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings` is run to apply shortcut changes. If a macOS update or policy change alters these names, paths, or behavior, the related features may be limited.
-- **Fallback behavior when interfaces fail:** if `IOHIDEventSystemClientCreate` fails or local HID keyboard enumeration fails, CapSnap keeps existing backup records, rolls back Carbon and symbolic hotkey changes, holds the mapping, and keeps the menu bar app running. If `CGSessionCopyCurrentDictionary` returns `nil` or the session key cannot be determined, CapSnap treats the state as locked (fail-closed) and blocks mapping reapplication and hardware Caps Lock writes until an actual unlock is confirmed. If the `CGSGetSymbolicHotKeyValue` symbol is missing or returns an error, CapSnap verifies shortcut state against the saved `com.apple.symbolichotkeys` preferences. If `activateSettings` is missing, fails to run, or does not finish within 1.5 seconds, CapSnap exits that step without blocking the main thread, and shortcut changes may not take effect immediately. If Event Posting permission is missing, fewer than two unoccupied function keys remain, or slot `60` is occupied by an external shortcut, Tier 1 is unavailable. CapSnap falls back to the Tier 0 kernel path only when slot `61` is free. If slot `61` is also occupied, it leaves existing shortcuts untouched and holds the mapping. If `Secure Input` is active or `CGPreflightPostEventAccess` check or `CGEvent` creation fails during `Shift` overlap correction or a Tier 1 pulse switch, CapSnap falls back to preferred input source toggling through `@MainActor` `InputSourceSelectionTracker` and `TISSelectInputSource`.
+- **Fallback behavior when interfaces fail:** if `IOHIDEventSystemClientCreate` fails or local HID keyboard enumeration fails, CapSnap keeps existing backup records, rolls back Carbon and symbolic hotkey changes, holds the mapping, and keeps the menu bar app running. If `CGSessionCopyCurrentDictionary` returns `nil` or the session key cannot be determined, CapSnap treats the state as locked and blocks mapping reapplication and hardware Caps Lock writes until an actual unlock is confirmed. If the `CGSGetSymbolicHotKeyValue` symbol is missing or returns an error, CapSnap verifies shortcut state against the saved `com.apple.symbolichotkeys` preferences. If `activateSettings` is missing, fails to run, or does not finish within 1.5 seconds, CapSnap exits that step without blocking the main thread, and shortcut changes may not take effect immediately. If Event Posting permission is missing, fewer than two unoccupied function keys remain, or slot `60` is occupied by an external shortcut, Extended mode is unavailable. CapSnap falls back to the Default mode kernel path only when slot `61` is free. If slot `61` is also occupied, it leaves existing shortcuts untouched and holds the mapping. If `Secure Input` is active or `CGPreflightPostEventAccess` check or `CGEvent` creation fails during `Shift` overlap correction or an Extended mode pulse switch, CapSnap falls back to preferred input source toggling through `@MainActor` `InputSourceSelectionTracker` and `TISSelectInputSource`.
 
 </details>
 
