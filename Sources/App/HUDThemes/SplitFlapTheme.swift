@@ -123,6 +123,7 @@ enum SplitFlapTheme {
             ? NSColor.white.withAlphaComponent(0.12)
             : NSColor.black.withAlphaComponent(0.35)
 
+        HUDDraw.withClip(bodyPath, in: cg) {
         let topPlate = CGRect(x: ox, y: oy, width: 64, height: 37)
         let bottomPlate = CGRect(x: ox, y: oy + 37, width: 64, height: 37)
         let topPath = HUDDraw.roundedRect(topPlate, radius: 9, corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
@@ -217,6 +218,7 @@ enum SplitFlapTheme {
             HUDDraw.fill(path, color: HUDColor.hex("#FF5C00"), in: cg)
             let font = HUDFonts.system(size: 10, weight: .heavy)
             HUDDraw.drawTextCenter("⇪", font: font, color: .white, center: CGPoint(x: tabRect.midX, y: tabRect.midY), in: cg)
+        }
         }
 
         // Inset inner border on top of all plates, hinges, letters and lock tab.
