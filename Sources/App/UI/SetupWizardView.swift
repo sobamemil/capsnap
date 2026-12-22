@@ -43,7 +43,6 @@ struct SetupWizardView: View {
                 }
             }
             .formStyle(.grouped)
-            .padding(.bottom, -5)
 
             Divider()
 
@@ -68,7 +67,6 @@ struct SetupWizardView: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 44, height: 44)
-                    .offset(x: -4)
             }
 
             VStack(alignment: .leading, spacing: 2) {

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Darwin
 import Foundation
 
@@ -12,8 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenuController: StatusMenuController?
     private var signalSources: [any DispatchSourceSignal] = []
     private var openSettingsObserver: NSObjectProtocol?
+    private var launchedAsLoginItem = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        refreshLaunchedAsLoginItem()
+        installMainMenu()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        refreshLaunchedAsLoginItem()
         installSignalHandlers()
 
         EngineCoordinator.shared.start()
@@ -34,9 +42,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if !PreferencesStore.shared.hasCompletedWizard {
-            menuController.openWizardWindow()
+        let preferences = PreferencesStore.shared
+        if !preferences.hasCompletedWizard {
+            if !launchedAsLoginItem {
+                menuController.openWizardWindow()
+            }
+        } else if !launchedAsLoginItem && preferences.menuBarIconMode == .hidden {
+            menuController.openSettingsWindow()
         }
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu(title: "CapSnap")
+        appMenu.addItem(
+            NSMenuItem(
+                title: "CapSnap 종료",
+                action: #selector(NSApplication.terminate(_:)),
+                keyEquivalent: "q"
+            )
+        )
+        appMenuItem.submenu = appMenu
+
+        let fileMenuItem = NSMenuItem()
+        mainMenu.addItem(fileMenuItem)
+        let fileMenu = NSMenu(title: "파일")
+        fileMenu.addItem(
+            NSMenuItem(
+                title: "닫기",
+                action: #selector(NSWindow.performClose(_:)),
+                keyEquivalent: "w"
+            )
+        )
+        fileMenuItem.submenu = fileMenu
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "편집")
+        editMenu.addItem(
+            NSMenuItem(
+                title: "오려두기",
+                action: #selector(NSText.cut(_:)),
+                keyEquivalent: "x"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "복사하기",
+                action: #selector(NSText.copy(_:)),
+                keyEquivalent: "c"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "붙여넣기",
+                action: #selector(NSText.paste(_:)),
+                keyEquivalent: "v"
+            )
+        )
+        editMenu.addItem(.separator())
+        editMenu.addItem(
+            NSMenuItem(
+                title: "전체 선택",
+                action: #selector(NSText.selectAll(_:)),
+                keyEquivalent: "a"
+            )
+        )
+        editMenuItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func refreshLaunchedAsLoginItem() {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return }
+        let isOpenApplication = event.eventClass == AEEventClass(kCoreEventClass)
+            && event.eventID == AEEventID(kAEOpenApplication)
+        let isLoginItemLaunch = event
+            .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?
+            .enumCodeValue == DescType(keyAELaunchedAsLogInItem)
+        launchedAsLoginItem = isOpenApplication && isLoginItemLaunch
+    }
+
+    func applicationShouldHandleReopen(
+        _ sender: NSApplication,
+        hasVisibleWindows flag: Bool
+    ) -> Bool {
+        statusMenuController?.openSettingsWindow()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

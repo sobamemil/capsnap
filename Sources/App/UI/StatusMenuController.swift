@@ -72,6 +72,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
             _ = coordinator.engineApplyError
             _ = coordinator.lastHardwareError
             _ = coordinator.lastInputSourceError
+            _ = preferences.menuBarIconMode
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -88,86 +89,178 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
             || coordinator.hasKeyboardWarning
     }
 
+    private var showsProblem: Bool {
+        !coordinator.isPaused && hasProblemForMenuBar
+    }
+
     private func updateStatusBarAppearance() {
+        let mode = preferences.menuBarIconMode
+        guard mode != .hidden else {
+            statusItem.isVisible = false
+            return
+        }
+        statusItem.isVisible = true
         guard let button = statusItem.button else { return }
 
-        let badge = coordinator.currentBadgeText
         let capsOn = coordinator.isCapsLockEngaged
-        let hasAlertSymbol = coordinator.hasBlockerConflict || coordinator.hasEngineFailure
+        let showAlert = showsProblem
         let isPaused = coordinator.isPaused
 
         button.title = ""
-        button.image = Self.renderStatusBadgeImage(
-            text: badge,
-            capsLockOn: capsOn,
-            showAlertSymbol: hasAlertSymbol,
-            isPaused: isPaused
-        )
         button.imagePosition = .imageOnly
+        button.image = Self.renderStatusIcon(
+            mode: mode,
+            badge: coordinator.currentBadgeText,
+            capsLockOn: capsOn,
+            showAlertSymbol: showAlert
+        )
+        button.alphaValue = isPaused ? 0.42 : 1.0
 
-        if coordinator.isPaused {
-            button.toolTip = "CapSnap · 일시 중지됨"
-        } else if hasProblemForMenuBar {
-            button.toolTip = "CapSnap · 확인 필요"
+        var label: String
+        if isPaused {
+            label = "CapSnap · 일시 중지됨"
+        } else if showAlert {
+            label = "CapSnap · 확인 필요"
         } else {
-            button.toolTip = "CapSnap · \(coordinator.currentSourceName)"
+            label = "CapSnap · \(coordinator.currentSourceName)"
         }
+        if capsOn {
+            label += " · 대문자 잠금"
+        }
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
     }
 
     /// Thread defense: eagerly rasterizes 1x and 2x static `NSBitmapImageRep` representations
     /// on `@MainActor` so AppKit never invokes a lazy `drawingHandler` closure off the main thread.
-    private static func renderStatusBadgeImage(
-        text: String,
+    private static func renderStatusIcon(
+        mode: MenuBarIconMode,
+        badge: String,
         capsLockOn: Bool,
-        showAlertSymbol: Bool,
-        isPaused: Bool
+        showAlertSymbol: Bool
     ) -> NSImage {
-        let displayText: String
-        if text == "EN" {
-            displayText = "A"
-        } else {
-            displayText = String(text.prefix(2))
+        switch mode {
+        case .symbol:
+            return renderSymbolTemplate(
+                capsLockOn: capsLockOn,
+                showAlertSymbol: showAlertSymbol
+            )
+        case .language:
+            return renderLanguageTemplate(
+                badge: badge,
+                capsLockOn: capsLockOn,
+                showAlertSymbol: showAlertSymbol
+            )
+        case .hidden:
+            return NSImage(size: NSSize(width: 1, height: 1))
         }
+    }
 
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        let textColor = NSColor.black.withAlphaComponent(isPaused ? 0.42 : 1.0)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: textColor,
-        ]
-        let textSize = (displayText as NSString).size(withAttributes: attrs)
-
-        let symbolName: String?
+    private static func renderSymbolTemplate(capsLockOn: Bool, showAlertSymbol: Bool) -> NSImage {
+        let logicalSize = NSSize(width: 22, height: 18)
+        let symbolName: String
         if showAlertSymbol {
             symbolName = "exclamationmark.triangle"
         } else if capsLockOn {
-            symbolName = "capslock"
+            symbolName = "capslock.fill"
         } else {
-            symbolName = nil
+            symbolName = "capslock"
+        }
+        let symbolImage = templateSymbol(named: symbolName, pointSize: 13, weight: .medium)
+
+        return makeTemplateImage(size: logicalSize) { _ in
+            guard let symbolImage else { return }
+            let symbolSize = symbolImage.size
+            let rect = NSRect(
+                x: (logicalSize.width - symbolSize.width) / 2,
+                y: (logicalSize.height - symbolSize.height) / 2,
+                width: symbolSize.width,
+                height: symbolSize.height
+            )
+            symbolImage.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+    }
+
+    private static func renderLanguageTemplate(
+        badge: String,
+        capsLockOn: Bool,
+        showAlertSymbol: Bool
+    ) -> NSImage {
+        let displayText: String
+        if badge == "EN" {
+            displayText = "A"
+        } else if badge == "한" || badge == "A" {
+            displayText = badge
+        } else {
+            displayText = String(badge.prefix(2))
         }
 
-        let symbolImage: NSImage? = symbolName.flatMap { name in
-            guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
-                return nil
-            }
-            let palette = NSImage.SymbolConfiguration(paletteColors: [textColor])
-            let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium).applying(palette)
-            return base.withSymbolConfiguration(config)
-        }
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.black,
+        ]
+        let textSize = (displayText as NSString).size(withAttributes: attrs)
 
-        let symbolSize = symbolImage?.size ?? .zero
-        let symbolGap: CGFloat = symbolImage == nil ? 0 : 2
+        let indicatorName: String?
+        if showAlertSymbol {
+            indicatorName = "exclamationmark.triangle"
+        } else if capsLockOn {
+            indicatorName = "capslock"
+        } else {
+            indicatorName = nil
+        }
+        let indicatorImage = indicatorName.flatMap {
+            templateSymbol(named: $0, pointSize: 10, weight: .medium)
+        }
+        let indicatorSize = indicatorImage?.size ?? .zero
+        let indicatorGap: CGFloat = indicatorImage == nil ? 0 : 2
         let sidePadding: CGFloat = 4
+        let cellWidth: CGFloat = 14
         let imageHeight: CGFloat = 18
-        let contentWidth = textSize.width + symbolGap + symbolSize.width
-        let imageWidth = ceil(contentWidth) + sidePadding * 2
-        let logicalSize = NSSize(width: imageWidth, height: imageHeight)
+        let imageWidth = sidePadding * 2 + cellWidth + indicatorGap + indicatorSize.width
+        let logicalSize = NSSize(width: ceil(imageWidth), height: imageHeight)
 
+        return makeTemplateImage(size: logicalSize) { _ in
+            let textOrigin = NSPoint(
+                x: sidePadding + (cellWidth - textSize.width) / 2,
+                y: (imageHeight - textSize.height) / 2
+            )
+            (displayText as NSString).draw(at: textOrigin, withAttributes: attrs)
+
+            if let indicatorImage {
+                let rect = NSRect(
+                    x: sidePadding + cellWidth + indicatorGap,
+                    y: (imageHeight - indicatorSize.height) / 2,
+                    width: indicatorSize.width,
+                    height: indicatorSize.height
+                )
+                indicatorImage.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            }
+        }
+    }
+
+    private static func templateSymbol(
+        named name: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight
+    ) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+            return nil
+        }
+        let palette = NSImage.SymbolConfiguration(paletteColors: [NSColor.black])
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight).applying(palette)
+        return base.withSymbolConfiguration(config)
+    }
+
+    private static func makeTemplateImage(
+        size logicalSize: NSSize,
+        draw: (CGContext) -> Void
+    ) -> NSImage {
         let image = NSImage(size: logicalSize)
-
         for scaleFactor in [1, 2] {
-            let pixelsWide = max(1, Int((imageWidth * CGFloat(scaleFactor)).rounded()))
-            let pixelsHigh = max(1, Int((imageHeight * CGFloat(scaleFactor)).rounded()))
+            let pixelsWide = max(1, Int((logicalSize.width * CGFloat(scaleFactor)).rounded()))
+            let pixelsHigh = max(1, Int((logicalSize.height * CGFloat(scaleFactor)).rounded()))
 
             guard let bitmapRep = NSBitmapImageRep(
                 bitmapDataPlanes: nil,
@@ -191,28 +284,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
                 let ctx = graphicsContext.cgContext
                 ctx.saveGState()
                 ctx.setShouldAntialias(true)
-
-                let textOrigin = NSPoint(
-                    x: sidePadding,
-                    y: (imageHeight - textSize.height) / 2
-                )
-                (displayText as NSString).draw(at: textOrigin, withAttributes: attrs)
-
-                if let symbolImage {
-                    let symbolRect = NSRect(
-                        x: sidePadding + textSize.width + symbolGap,
-                        y: round((imageHeight - symbolSize.height) / 2),
-                        width: symbolSize.width,
-                        height: symbolSize.height
-                    )
-                    symbolImage.draw(
-                        in: symbolRect,
-                        from: .zero,
-                        operation: .sourceOver,
-                        fraction: 1.0
-                    )
-                }
-
+                draw(ctx)
                 ctx.restoreGState()
                 graphicsContext.flushGraphics()
             }
@@ -220,7 +292,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
 
             image.addRepresentation(bitmapRep)
         }
-
         image.isTemplate = true
         return image
     }
@@ -317,12 +388,20 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
     // MARK: - On-Demand SwiftUI Window Lifecycle & Focus Restoration
 
     func openSettingsWindow() {
+        guard preferences.hasCompletedWizard else {
+            openWizardWindow()
+            return
+        }
+
         capturePreviousFrontmostAppIfNeeded()
         coordinator.refreshConflicts()
         coordinator.refreshLaunchAtLoginStatus()
 
         if let existing = settingsWindow {
-            NSApp.activate()
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -335,10 +414,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
             }
         )
         let hostingController = ContentSizingHostingController(rootView: rootView)
-        hostingController.sizingOptions = [.preferredContentSize]
+        hostingController.sizingOptions = []
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 360),
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 506),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -349,17 +428,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.contentViewController = hostingController
         window.delegate = self
-
-        hostingController.onPreferredContentSizeChange = { [weak window] size in
-            guard let window else { return }
-            Self.resizeWindow(window, toContentSize: size, maxHeight: 560)
-        }
+        window.setContentSize(NSSize(width: 400, height: 506))
 
         self.settingsWindow = window
         window.layoutIfNeeded()
-        Self.resizeWindow(window, toContentSize: hostingController.preferredContentSize, maxHeight: 560)
         window.center()
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -369,7 +443,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         coordinator.refreshLaunchAtLoginStatus()
 
         if let existing = wizardWindow {
-            NSApp.activate()
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -385,7 +462,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         hostingController.sizingOptions = [.preferredContentSize]
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 290),
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 320),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -399,20 +476,20 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
 
         hostingController.onPreferredContentSizeChange = { [weak window] size in
             guard let window else { return }
-            Self.resizeWindow(window, toContentSize: size, maxHeight: 560)
+            Self.resizeWizardWindow(window, toContentHeight: size.height)
         }
 
         self.wizardWindow = window
         window.layoutIfNeeded()
-        Self.resizeWindow(window, toContentSize: hostingController.preferredContentSize, maxHeight: 560)
+        Self.resizeWizardWindow(window, toContentHeight: hostingController.preferredContentSize.height)
         window.center()
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
-    private static func resizeWindow(_ window: NSWindow, toContentSize size: NSSize, maxHeight: CGFloat) {
-        guard size.width > 0, size.height > 0 else { return }
-        let targetSize = NSSize(width: size.width, height: min(size.height, maxHeight))
+    private static func resizeWizardWindow(_ window: NSWindow, toContentHeight height: CGFloat) {
+        let clampedHeight = min(max(height, 320), 360)
+        let targetSize = NSSize(width: 380, height: clampedHeight)
         let currentSize = window.contentRect(forFrameRect: window.frame).size
         guard abs(currentSize.width - targetSize.width) > 0.5
             || abs(currentSize.height - targetSize.height) > 0.5 else { return }
@@ -443,6 +520,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSWindowDelegate {
         guard let closingWindow = notification.object as? NSWindow else { return }
 
         if closingWindow === settingsWindow {
+            coordinator.cancelHUDPreview()
             closingWindow.delegate = nil
             closingWindow.contentViewController = nil
             settingsWindow = nil

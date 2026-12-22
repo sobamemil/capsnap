@@ -13,7 +13,7 @@ Options:
   -h, --help  Show this help message
 
 Environment variables:
-  VERSION        CFBundleShortVersionString (default: 0.1.0)
+  VERSION        CFBundleShortVersionString (default: 1.0)
   BUILD_NUMBER   CFBundleVersion (default: 1)
   SIGN_IDENTITY  Code signing identity for hardened runtime signing.
                  Falls back to ad-hoc signing (-) when unset.
@@ -45,7 +45,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-1.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 

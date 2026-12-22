@@ -18,12 +18,32 @@ final class EngineCoordinator {
     @ObservationIgnored let inputSourceObserver = InputSourceObserver()
     @ObservationIgnored let watchdog = SelfHealingWatchdog()
     @ObservationIgnored let hudController = HUDPanelController()
+    @ObservationIgnored let feedbackController = FeedbackController()
+    @ObservationIgnored private var fullscreenCache: [CGDirectDisplayID: (frame: CGRect, isFullscreen: Bool)] = [:]
+    @ObservationIgnored private var fullscreenGeneration: UInt64 = 0
+    @ObservationIgnored private let fullscreenDetector = FullscreenDetector()
+    @ObservationIgnored private var activeHUDScreenFrame: CGRect?
+    @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
+
+    private struct PendingSuppressedHUD {
+        let state: HUDVisualState
+        let fallbackLanguageState: HUDVisualState?
+        let screenFrame: CGRect
+        let capturedAtMs: UInt64
+    }
+
+    @ObservationIgnored private var pendingSuppressedHUD: PendingSuppressedHUD?
+    private static let pendingHUDMaxAgeMs: UInt64 = 1_000
+    private static let languageHUDSuppressionWindowMs: UInt64 = 260
 
     @ObservationIgnored private var stateMachine: CapsLockStateMachine
     @ObservationIgnored private var holdTimerTask: Task<Void, Never>?
     @ObservationIgnored private var restoreTimerTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var lastCapsHUDUptimeMs: UInt64 = 0
     @ObservationIgnored private var lastObservedSourceID: String?
+    @ObservationIgnored private var lastPresentedLanguageSourceID: String?
+    @ObservationIgnored private var pendingPairedLanguageSwitchAtMs: UInt64?
+    @ObservationIgnored private var pairedLanguageSwitchExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var hasShutDown: Bool = false
 
     private(set) var isRunning: Bool = false
@@ -59,6 +79,7 @@ final class EngineCoordinator {
     init(preferences: PreferencesStore = .shared) {
         self.preferences = preferences
         self.stateMachine = CapsLockStateMachine(config: preferences.makeStateConfig())
+        self.hudController.feedbackController = feedbackController
     }
 
     // MARK: - Computed Display Helpers
@@ -202,6 +223,7 @@ final class EngineCoordinator {
         }
 
         bindCallbacks()
+        installWorkspaceObservers()
 
         inputSourceObserver.startObserving()
         let (initialSnapshot, initialCount) = inputSourceObserver.refresh()
@@ -418,13 +440,15 @@ final class EngineCoordinator {
         let shouldRemainLocked = SelfHealingWatchdog.queryIsScreenCurrentlyLocked()
             || (wasLocked && !SelfHealingWatchdog.queryIsSessionConfirmedUnlocked())
 
-        stateMachine = CapsLockStateMachine(config: preferences.makeStateConfig())
         if shouldRemainLocked {
+            stateMachine = CapsLockStateMachine(config: preferences.makeStateConfig())
             _ = stateMachine.handle(.screenLocked)
             refreshConflicts()
             return
         }
 
+        let wasEngaged = stateMachine.userEngagedCaps || hidBridge.readHardwareCapsLockState()
+        stateMachine = CapsLockStateMachine(config: preferences.makeStateConfig())
         isCapsLockEngaged = false
         lastInputSourceError = nil
         if isPaused {
@@ -432,15 +456,22 @@ final class EngineCoordinator {
         }
         reapplyNow(manualUserOverride: true)
 
-        if !hidBridge.setHardwareCapsLockState(false) && detectedKeyboardCount > 0 {
+        let hardwareCleared = hidBridge.setHardwareCapsLockState(false)
+        if !hardwareCleared && detectedKeyboardCount > 0 {
             lastHardwareError = "하드웨어 Caps Lock 상태 해제 요청이 실패했습니다."
         } else {
             lastHardwareError = nil
         }
 
-        if preferences.hudEnabled {
+        if wasEngaged && hardwareCleared {
             lastCapsHUDUptimeMs = Self.monotonicNowMs()
-            hudController.show(.capsLock(enabled: false))
+            let snapshot = inputSourceObserver.queryCurrentSnapshot()
+            lastPresentedLanguageSourceID = snapshot.sourceID
+            presentConfirmedHUD(
+                state: .capsUnlock,
+                kind: .capsLockOff,
+                fallbackLanguageState: languageVisualState(for: snapshot)
+            )
         }
     }
 
@@ -494,6 +525,10 @@ final class EngineCoordinator {
         guard !isPaused else { return }
         isPaused = true
         cancelTimers()
+        fullscreenGeneration &+= 1
+        pendingSuppressedHUD = nil
+        hudController.cancelPreview()
+        hudController.hideImmediately()
 
         let wasEngaged = stateMachine.userEngagedCaps
         let wasScreenLocked = stateMachine.isScreenLocked
@@ -559,6 +594,7 @@ final class EngineCoordinator {
         )
         preferences.saveSymbolicHotKeyBackups(remainingBackups)
 
+        removeWorkspaceObservers()
         hudController.teardown()
         isRunning = false
     }
@@ -663,6 +699,9 @@ final class EngineCoordinator {
     private func bindCallbacks() {
         preferences.onPreferencesChanged = { [weak self] in
             self?.handlePreferencesChanged()
+        }
+        preferences.onDisplayPreferencesChanged = { [weak self] in
+            self?.handleDisplayPreferencesChanged()
         }
 
         symbolicHotKeyBridge.onActivationCompleted = { [weak self] in
@@ -779,10 +818,27 @@ final class EngineCoordinator {
             sourceID: snapshot.sourceID
         ))
 
-        if sourceDidChange, preferences.hudEnabled {
+        if sourceDidChange {
             let nowMs = Self.monotonicNowMs()
-            if nowMs < lastCapsHUDUptimeMs || (nowMs - lastCapsHUDUptimeMs) > 260 {
-                hudController.show(.language(badge: snapshot.shortBadge))
+            let decision = HUDLanguageSuppressionPolicy.decideLanguageHUD(
+                nowMs: nowMs,
+                lastCapsHUDMs: lastCapsHUDUptimeMs,
+                lastPresentedID: lastPresentedLanguageSourceID,
+                newID: snapshot.sourceID,
+                pendingPairedSwitchAtMs: pendingPairedLanguageSwitchAtMs,
+                windowMs: Self.languageHUDSuppressionWindowMs
+            )
+            if decision.consumesPairedLanguageSwitch {
+                clearPendingPairedLanguageSwitch()
+            }
+            if decision.shouldPresent {
+                lastPresentedLanguageSourceID = snapshot.sourceID
+                presentConfirmedHUD(
+                    state: languageVisualState(for: snapshot),
+                    kind: .language
+                )
+            } else if decision.consumesPairedLanguageSwitch {
+                lastPresentedLanguageSourceID = snapshot.sourceID
             }
         }
     }
@@ -825,6 +881,11 @@ final class EngineCoordinator {
 
     private func handleScreenLocked() {
         watchdog.cancelScheduledHeal()
+        fullscreenGeneration &+= 1
+        pendingSuppressedHUD = nil
+        clearPendingPairedLanguageSwitch()
+        hudController.cancelPreview()
+        hudController.hideImmediately()
         if isPaused {
             _ = stateMachine.handle(.screenLocked)
             return
@@ -838,6 +899,10 @@ final class EngineCoordinator {
               !SelfHealingWatchdog.queryIsScreenCurrentlyLocked() else {
             return
         }
+
+        fullscreenCache.removeAll()
+        fullscreenDetector.invalidate()
+        fullscreenGeneration &+= 1
 
         let (snapshot, count) = inputSourceObserver.refresh()
         lastObservedSourceID = snapshot.sourceID
@@ -867,6 +932,7 @@ final class EngineCoordinator {
         if !conflicts.isEmpty || hasEngineFailure || hasKeyboardWarning {
             refreshConflicts()
         }
+        reevaluateHUDVisibility(cancelPreview: false)
     }
 
     private func applyInputSnapshotToProperties(
@@ -889,13 +955,42 @@ final class EngineCoordinator {
         isCapsLockEngaged = currentEngaged
 
         let engagedChanged = (previousEngaged != currentEngaged)
+        let hasCapsUnlockAction = actions.contains(.setHardwareCapsLock(false))
+        let hasLanguageSwitchAction = actions.contains(.triggerLanguageSwitch)
+        let isPairedCapsUnlockSwitch = hasCapsUnlockAction && hasLanguageSwitchAction
+        var restoreTargetSourceID: String?
+        for action in actions {
+            if case .restoreInputSource(let sourceID) = action {
+                restoreTargetSourceID = sourceID
+                break
+            }
+        }
+
+        // Paired Caps unlock + language switch: perform the switch first so the capsUnlock HUD
+        // and suppression bookkeeping use the newly selected language.
+        let pairedLanguageSnapshot = isPairedCapsUnlockSwitch
+            ? performPairedLanguageSwitch()
+            : nil
 
         for action in actions {
-            executeAction(action, engagedChanged: engagedChanged)
+            if isPairedCapsUnlockSwitch, case .triggerLanguageSwitch = action {
+                continue
+            }
+            executeAction(
+                action,
+                engagedChanged: engagedChanged,
+                restoreTargetSourceID: restoreTargetSourceID,
+                pairedLanguageSnapshot: pairedLanguageSnapshot
+            )
         }
     }
 
-    private func executeAction(_ action: CapsLockAction, engagedChanged: Bool) {
+    private func executeAction(
+        _ action: CapsLockAction,
+        engagedChanged: Bool,
+        restoreTargetSourceID: String?,
+        pairedLanguageSnapshot: InputSourceObserver.Snapshot? = nil
+    ) {
         switch action {
         case .triggerLanguageSwitch:
             guard !stateMachine.isScreenLocked else { return }
@@ -903,6 +998,9 @@ final class EngineCoordinator {
 
         case .restoreInputSource(let sourceID):
             guard !stateMachine.isScreenLocked else { return }
+            // Pre-record the restore target so its imminent source-change notification is treated
+            // as part of the Caps Lock HUD burst instead of overwriting it.
+            lastPresentedLanguageSourceID = sourceID
             // H5 & M8: Restore the exact saved input source directly and keep input-source errors separate from hardware errors.
             if !inputSourceObserver.selectInputSource(id: sourceID) {
                 lastInputSourceError = "원본 입력 소스(\(sourceID)) 복원에 실패해 대체 전환을 수행했습니다."
@@ -920,9 +1018,31 @@ final class EngineCoordinator {
                 lastHardwareError = nil
             }
             isCapsLockEngaged = stateMachine.userEngagedCaps
-            if ok, engagedChanged, preferences.hudEnabled {
-                lastCapsHUDUptimeMs = Self.monotonicNowMs()
-                hudController.show(.capsLock(enabled: enabled))
+            if ok, engagedChanged {
+                let nowMs = Self.monotonicNowMs()
+                if !enabled, pairedLanguageSnapshot != nil {
+                    markPendingPairedLanguageSwitch(nowMs: nowMs)
+                }
+                lastCapsHUDUptimeMs = nowMs
+                let fallbackLanguageState: HUDVisualState?
+                if enabled {
+                    fallbackLanguageState = nil
+                } else if let pairedLanguageSnapshot {
+                    lastPresentedLanguageSourceID = pairedLanguageSnapshot.sourceID
+                    fallbackLanguageState = languageVisualState(for: pairedLanguageSnapshot)
+                } else if let restoreTargetSourceID {
+                    lastPresentedLanguageSourceID = restoreTargetSourceID
+                    fallbackLanguageState = languageVisualState(forSourceID: restoreTargetSourceID)
+                } else {
+                    let snapshot = inputSourceObserver.queryCurrentSnapshot()
+                    lastPresentedLanguageSourceID = snapshot.sourceID
+                    fallbackLanguageState = languageVisualState(for: snapshot)
+                }
+                presentConfirmedHUD(
+                    state: enabled ? .capsLock : .capsUnlock,
+                    kind: enabled ? .capsLockOn : .capsLockOff,
+                    fallbackLanguageState: fallbackLanguageState
+                )
             }
 
         case .scheduleHoldTimer(let generation, let delayMs):
@@ -968,7 +1088,30 @@ final class EngineCoordinator {
         }
     }
 
-    private func performLanguageSwitch(preserveExistingInputError: Bool = false) {
+    private func performPairedLanguageSwitch() -> InputSourceObserver.Snapshot {
+        let before = inputSourceObserver.queryCurrentSnapshot()
+        let enabled = inputSourceObserver.enabledInputSourceSnapshots()
+        let targetID: String? = enabled.count >= 2
+            ? inputSourceObserver.selectionTracker.preferredToggleTargetID(
+                current: before.descriptor,
+                enabled: enabled.map(\.descriptor)
+            )
+            : nil
+        guard performLanguageSwitch() else {
+            return inputSourceObserver.queryCurrentSnapshot()
+        }
+        let current = inputSourceObserver.queryCurrentSnapshot()
+        if current.sourceID != before.sourceID {
+            return current
+        }
+        if let targetID, let target = enabled.first(where: { $0.sourceID == targetID }) {
+            return target
+        }
+        return current
+    }
+
+    @discardableResult
+    private func performLanguageSwitch(preserveExistingInputError: Bool = false) -> Bool {
         // H5: When 3+ input sources are enabled in Tier 1, toggle deterministically between the tracked
         // Korean/Latin (or MRU 2) sources so rapid switching never cycles into a 3rd language via slot 60.
         if isTier1Active && enabledInputSourceCount >= 3 {
@@ -976,30 +1119,58 @@ final class EngineCoordinator {
                 if !preserveExistingInputError {
                     lastInputSourceError = nil
                 }
-                return
+                return true
             }
         }
 
         let pulseKeyCode = (activePulseKey ?? activeTargetKey).virtualKeyCode
         var usedFallback = false
+        var fallbackSucceeded = false
         carbonHotKeyBridge.sendSwitchPulse(keyCode: pulseKeyCode) { [weak self] in
             usedFallback = true
             guard let self else { return }
             if !self.inputSourceObserver.selectPreferredToggleInputSource() {
                 self.lastInputSourceError = "입력 소스 전환(TISSelectInputSource) 호출이 실패했습니다."
-            } else if !preserveExistingInputError {
-                self.lastInputSourceError = nil
+            } else {
+                fallbackSucceeded = true
+                if !preserveExistingInputError {
+                    self.lastInputSourceError = nil
+                }
             }
         }
-        if !usedFallback && !preserveExistingInputError {
+        if usedFallback {
+            return fallbackSucceeded
+        }
+        if !preserveExistingInputError {
             lastInputSourceError = nil
         }
+        return true
     }
 
     private func cancelTimers() {
         holdTimerTask?.cancel()
         holdTimerTask = nil
         cancelRestoreTimers()
+        clearPendingPairedLanguageSwitch()
+    }
+
+    private func markPendingPairedLanguageSwitch(nowMs: UInt64) {
+        pairedLanguageSwitchExpiryTask?.cancel()
+        pendingPairedLanguageSwitchAtMs = nowMs
+        pairedLanguageSwitchExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int64(Self.languageHUDSuppressionWindowMs) + 1))
+            guard !Task.isCancelled, let self else { return }
+            if self.pendingPairedLanguageSwitchAtMs == nowMs {
+                self.pendingPairedLanguageSwitchAtMs = nil
+                self.pairedLanguageSwitchExpiryTask = nil
+            }
+        }
+    }
+
+    private func clearPendingPairedLanguageSwitch() {
+        pairedLanguageSwitchExpiryTask?.cancel()
+        pairedLanguageSwitchExpiryTask = nil
+        pendingPairedLanguageSwitchAtMs = nil
     }
 
     private func cancelRestoreTimers() {
@@ -1007,6 +1178,259 @@ final class EngineCoordinator {
             task.cancel()
         }
         restoreTimerTasks.removeAll()
+    }
+
+
+    // MARK: - HUD & Feedback Presentation
+
+    func previewHUD(screen: NSScreen? = nil) {
+        guard HUDDisplayPolicy.shouldShow(
+            hudEnabled: preferences.hudEnabled,
+            hideInFullscreen: preferences.hideHUDInFullscreen,
+            isFrontmostFullscreen: false,
+            isPreview: true
+        ) else { return }
+        guard !stateMachine.isScreenLocked,
+              !SelfHealingWatchdog.queryIsScreenCurrentlyLocked() else { return }
+        fullscreenGeneration &+= 1
+        let target = screen ?? NSScreen.main ?? NSScreen.screens.first
+        guard let target else { return }
+        hudController.previewCurrentTheme(
+            theme: preferences.hudTheme,
+            feedbackMode: preferences.feedbackMode,
+            screen: target
+        )
+    }
+
+    func cancelHUDPreview() {
+        pendingSuppressedHUD = nil
+        hudController.cancelPreview()
+    }
+
+    private func handleDisplayPreferencesChanged() {
+        hudController.cancelPreview()
+        guard preferences.hudEnabled else {
+            fullscreenGeneration &+= 1
+            pendingSuppressedHUD = nil
+            hudController.hideImmediately()
+            return
+        }
+        reevaluateHUDVisibility(cancelPreview: false)
+    }
+
+    private func presentConfirmedHUD(
+        state: HUDVisualState,
+        kind: FeedbackController.Kind,
+        fallbackLanguageState: HUDVisualState? = nil
+    ) {
+        hudController.cancelPreview()
+        guard !isPaused,
+              !stateMachine.isScreenLocked,
+              !SelfHealingWatchdog.queryIsScreenCurrentlyLocked() else {
+            return
+        }
+
+        feedbackController.play(mode: preferences.feedbackMode, kind: kind)
+
+        guard let screen = targetScreen() else { return }
+        let screenFrame = screen.frame
+        let cached = cachedFullscreen(for: screen)
+        let shouldShow = HUDDisplayPolicy.shouldShow(
+            hudEnabled: preferences.hudEnabled,
+            hideInFullscreen: preferences.hideHUDInFullscreen,
+            isFrontmostFullscreen: cached ?? false,
+            isPreview: false
+        )
+        activeHUDScreenFrame = screenFrame
+
+        if shouldShow {
+            pendingSuppressedHUD = nil
+            hudController.showReal(
+                state: state,
+                theme: preferences.hudTheme,
+                on: screen,
+                fallbackLanguageState: fallbackLanguageState
+            )
+        } else {
+            hudController.hideImmediately()
+            if preferences.hudEnabled && preferences.hideHUDInFullscreen && cached == true {
+                pendingSuppressedHUD = PendingSuppressedHUD(
+                    state: state,
+                    fallbackLanguageState: fallbackLanguageState,
+                    screenFrame: screenFrame,
+                    capturedAtMs: Self.monotonicNowMs()
+                )
+            } else {
+                pendingSuppressedHUD = nil
+            }
+        }
+
+        if preferences.hudEnabled && preferences.hideHUDInFullscreen {
+            evaluateFullscreen(for: screen, hideIfNeeded: true)
+        }
+    }
+
+    private func languageVisualState(for snapshot: InputSourceObserver.Snapshot) -> HUDVisualState {
+        HUDPanelController.Payload.language(badge: snapshot.shortBadge).visualState
+    }
+
+    private func languageVisualState(forSourceID sourceID: String) -> HUDVisualState {
+        let snapshot = inputSourceObserver.enabledInputSourceSnapshots().first(where: { $0.sourceID == sourceID })
+            ?? inputSourceObserver.queryCurrentSnapshot()
+        return languageVisualState(for: snapshot)
+    }
+
+    private func targetScreen() -> NSScreen? {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    private func cachedFullscreen(for screen: NSScreen) -> Bool? {
+        guard let displayID = FullscreenDetector.displayID(of: screen),
+              let entry = fullscreenCache[displayID],
+              entry.frame.equalTo(screen.frame) else {
+            return nil
+        }
+        return entry.isFullscreen
+    }
+
+    private func evaluateFullscreen(for screen: NSScreen, hideIfNeeded: Bool) {
+        guard preferences.hudEnabled && preferences.hideHUDInFullscreen else { return }
+
+        fullscreenGeneration &+= 1
+        let generation = fullscreenGeneration
+        let screenFrame = screen.frame
+        let visibleFrame = screen.visibleFrame
+        let displayID = FullscreenDetector.displayID(of: screen)
+        let primaryTopY = NSScreen.screens.first?.frame.maxY ?? screenFrame.maxY
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let ownFullscreen = NSApp.windows.contains { window in
+            window.isVisible && window.styleMask.contains(.fullScreen)
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let isFullscreen = await self.fullscreenDetector.evaluate(
+                screenFrame: screenFrame,
+                screenVisibleFrame: visibleFrame,
+                primaryTopY: primaryTopY,
+                frontmostPID: frontmostPID,
+                selfPID: selfPID,
+                ownWindowFullscreen: ownFullscreen
+            )
+            guard self.fullscreenGeneration == generation else { return }
+            if let displayID {
+                self.fullscreenCache[displayID] = (frame: screenFrame, isFullscreen: isFullscreen)
+            }
+            guard hideIfNeeded,
+                  let activeFrame = self.activeHUDScreenFrame,
+                  activeFrame.equalTo(screenFrame) else {
+                return
+            }
+            let isPreview = self.hudController.isPresentingPreview
+            let shouldShow = HUDDisplayPolicy.shouldShow(
+                hudEnabled: self.preferences.hudEnabled,
+                hideInFullscreen: self.preferences.hideHUDInFullscreen,
+                isFrontmostFullscreen: isFullscreen,
+                isPreview: isPreview
+            )
+            if isPreview {
+                return
+            }
+            if isFullscreen {
+                self.pendingSuppressedHUD = nil
+                if !shouldShow {
+                    self.hudController.hideImmediately()
+                }
+                return
+            }
+            guard shouldShow,
+                  !self.isPaused,
+                  !self.stateMachine.isScreenLocked,
+                  !SelfHealingWatchdog.queryIsScreenCurrentlyLocked() else {
+                if !shouldShow {
+                    self.hudController.hideImmediately()
+                }
+                return
+            }
+            let nowMs = Self.monotonicNowMs()
+            if let pending = self.pendingSuppressedHUD {
+                let isValid = pending.screenFrame.equalTo(screenFrame)
+                    && nowMs >= pending.capturedAtMs
+                    && nowMs - pending.capturedAtMs <= Self.pendingHUDMaxAgeMs
+                if isValid, let target = NSScreen.screens.first(where: { $0.frame.equalTo(screenFrame) }) {
+                    self.pendingSuppressedHUD = nil
+                    self.hudController.showReal(
+                        state: pending.state,
+                        theme: self.preferences.hudTheme,
+                        on: target,
+                        fallbackLanguageState: pending.fallbackLanguageState
+                    )
+                } else {
+                    self.pendingSuppressedHUD = nil
+                }
+            }
+        }
+    }
+
+    private func reevaluateHUDVisibility(cancelPreview: Bool) {
+        if cancelPreview {
+            hudController.cancelPreview()
+        }
+        guard preferences.hudEnabled && preferences.hideHUDInFullscreen else { return }
+        let screen: NSScreen?
+        if let activeFrame = activeHUDScreenFrame {
+            screen = NSScreen.screens.first(where: { $0.frame.equalTo(activeFrame) })
+        } else {
+            screen = targetScreen()
+        }
+        if let screen {
+            evaluateFullscreen(for: screen, hideIfNeeded: true)
+        }
+    }
+
+    private func installWorkspaceObservers() {
+        removeWorkspaceObservers()
+        let center = NSWorkspace.shared.notificationCenter
+        let spaceObserver = center.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fullscreenCache.removeAll()
+                self.fullscreenDetector.invalidate()
+                self.fullscreenGeneration &+= 1
+                self.reevaluateHUDVisibility(cancelPreview: true)
+            }
+        }
+        let screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fullscreenCache.removeAll()
+                self.fullscreenDetector.invalidate()
+                self.fullscreenGeneration &+= 1
+                self.reevaluateHUDVisibility(cancelPreview: true)
+            }
+        }
+        workspaceObservers = [spaceObserver, screenObserver]
+    }
+
+    private func removeWorkspaceObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+            NotificationCenter.default.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
     }
 
     private static func monotonicNowMs() -> UInt64 {

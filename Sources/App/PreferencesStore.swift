@@ -14,6 +14,10 @@ final class PreferencesStore {
         static let shiftOverlapGuardMs = "shiftOverlapGuardMs"
         static let unlockOnSoloPress = "unlockOnSoloPress"
         static let hudEnabled = "hudEnabled"
+        static let hudTheme = "hudTheme"
+        static let hideHUDInFullscreen = "hideHUDInFullscreen"
+        static let feedbackMode = "feedbackMode"
+        static let menuBarIconMode = "menuBarIconMode"
         static let autoSanitizeStuckCaps = "autoSanitizeStuckCaps"
         static let hasCompletedWizard = "hasCompletedWizard"
         static let mappingUndoRecords = "crashRecovery.mappingUndoRecords"
@@ -25,6 +29,9 @@ final class PreferencesStore {
 
     @ObservationIgnored
     var onPreferencesChanged: (() -> Void)?
+
+    @ObservationIgnored
+    var onDisplayPreferencesChanged: (() -> Void)?
 
     var capsBehavior: CapsLockBehavior {
         didSet {
@@ -72,6 +79,37 @@ final class PreferencesStore {
         didSet {
             guard hudEnabled != oldValue else { return }
             defaults.set(hudEnabled, forKey: Keys.hudEnabled)
+            onDisplayPreferencesChanged?()
+        }
+    }
+
+    var hudTheme: HUDTheme {
+        didSet {
+            guard hudTheme != oldValue else { return }
+            defaults.set(hudTheme.rawValue, forKey: Keys.hudTheme)
+            onDisplayPreferencesChanged?()
+        }
+    }
+
+    var hideHUDInFullscreen: Bool {
+        didSet {
+            guard hideHUDInFullscreen != oldValue else { return }
+            defaults.set(hideHUDInFullscreen, forKey: Keys.hideHUDInFullscreen)
+            onDisplayPreferencesChanged?()
+        }
+    }
+
+    var feedbackMode: SwitchFeedbackMode {
+        didSet {
+            guard feedbackMode != oldValue else { return }
+            defaults.set(feedbackMode.rawValue, forKey: Keys.feedbackMode)
+        }
+    }
+
+    var menuBarIconMode: MenuBarIconMode {
+        didSet {
+            guard menuBarIconMode != oldValue else { return }
+            defaults.set(menuBarIconMode.rawValue, forKey: Keys.menuBarIconMode)
         }
     }
 
@@ -125,6 +163,17 @@ final class PreferencesStore {
         } else {
             self.hudEnabled = true
         }
+
+        self.hudTheme = HUDTheme.decodeOrDefault(defaults.string(forKey: Keys.hudTheme))
+
+        if defaults.object(forKey: Keys.hideHUDInFullscreen) != nil {
+            self.hideHUDInFullscreen = defaults.bool(forKey: Keys.hideHUDInFullscreen)
+        } else {
+            self.hideHUDInFullscreen = true
+        }
+
+        self.feedbackMode = SwitchFeedbackMode.decodeOrDefault(defaults.string(forKey: Keys.feedbackMode))
+        self.menuBarIconMode = MenuBarIconMode.decodeOrDefault(defaults.string(forKey: Keys.menuBarIconMode))
 
         if defaults.object(forKey: Keys.autoSanitizeStuckCaps) != nil {
             self.autoSanitizeStuckCaps = defaults.bool(forKey: Keys.autoSanitizeStuckCaps)

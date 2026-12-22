@@ -14,6 +14,26 @@ Developed by SobaLabs (`sobamemil/capsnap`) in Swift 6 for macOS 14.0 and later,
 - **언어 및 런타임:** Swift 6 (`@MainActor` 엄격 동시성 격리), IOKit HID, AppKit
 - **라이선스:** MIT License
 
+## 설치 (v1.0.0)
+
+Homebrew Cask로 설치:
+
+```bash
+brew install --cask sobamemil/tap/capsnap
+```
+
+또는 공증된 DMG를 직접 내려받아 설치: [최신 릴리스 다운로드](https://github.com/sobamemil/capsnap/releases/latest)
+
+### v1.0.0 주요 기능
+
+- 접근성 및 입력 모니터링 권한 없이 Caps Lock 키다운 시점에 즉시 한영 전환
+- 7가지 HUD 테마: 미니멀, 기계식 스위처, 스플릿 플랩, 노치 찹쌀떡 냥이, 픽셀 시바, 모찌 키캡, 우표 스탬프
+- 메뉴바 아이콘 모드: 기호, 언어(`한`/`A`), 숨김
+- 선택형 전환음과 트랙패드 햅틱 피드백
+- 전체 화면 앱 사용 중 HUD 자동 숨김
+- `Cmd+W`로 설정 창 닫기
+- Apple Developer ID 서명 및 Apple 공증(notarized) DMG 배포
+
 ## 왜 또 만들었는가 (핵심 설계 차이)
 
 macOS 기본 `Caps Lock 키로 ABC 입력 소스 전환` 기능은 대문자 잠금과 전환 입력을 구분하기 위해 자체 지연을 두므로 빠른 타이핑 중 첫 글자의 한영이 씹히거나 영문 대문자가 고착되기 쉽습니다. 이를 해결하려는 기존 도구들은 대부분 전역 이벤트 탭(`CGEventTap`)으로 모든 키 입력을 감시하거나, 1초 주기의 타이머 폴링 및 시스템 전역 LaunchAgent 스크립트에 의존합니다.

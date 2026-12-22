@@ -11,3 +11,6 @@ dist/
 
 # Xcode user state
 *.xcuserdata
+
+# Local tool state
+.omc/

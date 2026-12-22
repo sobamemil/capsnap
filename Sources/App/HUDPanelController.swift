@@ -1,4 +1,6 @@
 import AppKit
+import Core
+import CoreGraphics
 import QuartzCore
 
 @MainActor
@@ -16,12 +18,16 @@ final class HUDPanelController {
             }
         }
 
-        var symbolName: String? {
+        var visualState: HUDVisualState {
             switch self {
-            case .language:
-                return nil
+            case .language(let badge):
+                switch badge {
+                case "한": return .korean
+                case "A", "EN": return .english
+                default: return .other(badge)
+                }
             case .capsLock(let enabled):
-                return enabled ? "capslock.fill" : "capslock"
+                return enabled ? .capsLock : .capsUnlock
             }
         }
     }
@@ -31,7 +37,7 @@ final class HUDPanelController {
         override var canBecomeMain: Bool { false }
     }
 
-    private final class CapsuleEffectView: NSVisualEffectView {
+    private final class HUDEffectView: NSVisualEffectView {
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
             updateBorderColor()
@@ -46,68 +52,265 @@ final class HUDPanelController {
         }
     }
 
-    private static let capsuleHeight: CGFloat = 34
-    private static let horizontalPadding: CGFloat = 16
-    private static let minimumWidth: CGFloat = 60
+    private final class HUDCanvasView: NSView {
+        var renderer: ((CGContext, CGSize) -> Void)?
 
-    private var panel: NonActivatingHUDPanel?
-    private var effectView: CapsuleEffectView?
-    private var iconView: NSImageView?
-    private var labelField: NSTextField?
+        override var isFlipped: Bool { true }
+        override var isOpaque: Bool { false }
 
-    private var dismissTask: Task<Void, Never>?
-    private var presentationGeneration: UInt64 = 0
-
-    func show(_ payload: Payload) {
-        ensurePanelCreated()
-        guard let panel,
-              let effectView,
-              let iconView,
-              let labelField else {
-            return
-        }
-
-        dismissTask?.cancel()
-        presentationGeneration &+= 1
-        let currentGen = presentationGeneration
-
-        configureContent(
-            payload: payload,
-            panel: panel,
-            effectView: effectView,
-            iconView: iconView,
-            labelField: labelField
-        )
-
-        positionPanelOnActiveScreen(panel)
-
-        let wasVisible = panel.isVisible && panel.alphaValue > 0.15
-        if !wasVisible {
-            panel.alphaValue = 0.0
-        }
-
-        // Never call makeKeyAndOrderFront or NSApp.activate (Zero Focus Steal).
-        panel.orderFrontRegardless()
-
-        animateEntrance(panel: panel)
-
-        dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let self, self.presentationGeneration == currentGen else {
-                return
-            }
-            self.fadeOut(generation: currentGen)
+        override func draw(_ dirtyRect: NSRect) {
+            guard let cg = NSGraphicsContext.current?.cgContext else { return }
+            renderer?(cg, bounds.size)
         }
     }
 
+    private enum Mode {
+        case hidden
+        case real
+        case preview
+    }
+
+    private var panel: NonActivatingHUDPanel?
+    private var effectView: HUDEffectView?
+    private var canvasView: HUDCanvasView?
+
+    private var mode: Mode = .hidden
+    private var renderTheme: HUDTheme = .minimal
+    private var currentState: HUDVisualState = .korean
+    private var previousState: HUDVisualState?
+    private var realLastLanguageState: HUDVisualState = .korean
+    private var previewLanguageState: HUDVisualState = .korean
+    private var capsUnlockFallbackLanguageState: HUDVisualState?
+    private var splitFlapRapidReentry = false
+
+    private var showStartMs: Double = 0
+    private var stageStartMs: Double = 0
+    private var entranceFromAlpha: CGFloat = 0
+    private var panelAlpha: CGFloat = 0
+    private var isPanelVisible = false
+    private var previewStage: Int = 0
+    private var timer: Timer?
+    private var generation: UInt64 = 0
+
+    // Continuity fields
+    private var mechanicalStartX: CGFloat?
+    private var mochiStartScaleX: CGFloat = 1
+    private var mochiStartScaleY: CGFloat = 1
+    private var mochiAtMaxSquish = false
+    private static let mochiMaxFitScaleX: CGFloat =
+        (MochiKeycapTheme.canvasSize.width / MochiKeycapTheme.scale / 2) / (46 + 0.75)
+    private var stampAngleDegrees: Double = -2.5
+    private var stampStartScale: CGFloat = 1.08
+    private var stampStartYOffset: CGFloat = -6
+    private var stampStartPointAlpha: CGFloat = 0.6
+    private var stampIsFirstState = true
+    private var shibaJumpStartMs: Double = 0
+    private var catFoldStartMs: Double = 1_100
+    private var catReopenFromHeight: CGFloat?
+    private var catReopenFromYOffset: CGFloat?
+
+    var feedbackController: FeedbackController?
+
+    // MARK: - Public API
+
+    static func isHUDWindow(_ window: NSWindow) -> Bool {
+        window is NonActivatingHUDPanel
+    }
+
+    var isPresentingPreview: Bool {
+        mode == .preview
+    }
+
+    func showReal(
+        state: HUDVisualState,
+        theme: HUDTheme,
+        on screen: NSScreen?,
+        fallbackLanguageState: HUDVisualState? = nil
+    ) {
+        let now = CACurrentMediaTime() * 1_000.0
+        let wasVisible = isPanelVisible && mode != .hidden
+        let oldAnimation = wasVisible ? makeAnimation(nowMs: now) : nil
+        let oldState = currentState
+        let previousStageStartMs = stageStartMs
+
+        if state.isLanguage {
+            realLastLanguageState = state
+            capsUnlockFallbackLanguageState = nil
+        } else if state == .capsUnlock {
+            if let fallbackLanguageState, fallbackLanguageState.isLanguage {
+                capsUnlockFallbackLanguageState = fallbackLanguageState
+            } else {
+                capsUnlockFallbackLanguageState = nil
+            }
+        }
+
+        ensurePanelCreated()
+        guard let panel else { return }
+
+        // Cancel any running demonstration cleanly.
+        generation &+= 1
+        mode = .real
+
+        let resolvedTheme = effectiveTheme(for: state, requested: theme)
+        renderTheme = resolvedTheme
+        splitFlapRapidReentry = wasVisible
+            && now >= previousStageStartMs
+            && (now - previousStageStartMs) <= 140
+
+        // Capture continuity before resetting clocks.
+        if resolvedTheme == .mechanicalSwitcher {
+            if let oldAnimation {
+                mechanicalStartX = MechanicalSwitcherTheme.currentPlateX(animation: oldAnimation)
+            } else {
+                mechanicalStartX = nil
+            }
+        } else {
+            mechanicalStartX = nil
+        }
+
+        if let oldAnimation {
+            let (sx, sy) = MochiKeycapTheme.squishScale(for: oldAnimation)
+            mochiStartScaleX = sx
+            mochiStartScaleY = sy
+            mochiAtMaxSquish = oldAnimation.stateElapsedMs >= 45
+                && oldAnimation.stateElapsedMs < 110
+                && sx >= Self.mochiMaxFitScaleX
+            let press = PostageStampTheme.pressState(elapsedMs: oldAnimation.stateElapsedMs)
+            stampStartScale = press.scale
+            stampStartYOffset = press.yOffset
+            stampStartPointAlpha = press.pointAlpha
+            stampAngleDegrees = PostageStampTheme.nextAngleDegrees(after: oldAnimation)
+            stampIsFirstState = false
+        } else {
+            mochiStartScaleX = 1
+            mochiStartScaleY = 1
+            mochiAtMaxSquish = false
+            stampAngleDegrees = -2.5
+            stampStartScale = 1.08
+            stampStartYOffset = -6
+            stampStartPointAlpha = 0.6
+            stampIsFirstState = true
+        }
+
+        if resolvedTheme == .notchMochiCat {
+            if let oldAnimation, wasVisible {
+                let oldHeight = NotchMochiCatTheme.height(for: oldAnimation)
+                catReopenFromHeight = oldHeight < 43.5 ? oldHeight : 44
+                catReopenFromYOffset = NotchMochiCatTheme.yOffset(for: oldAnimation)
+            } else {
+                catReopenFromHeight = nil
+                catReopenFromYOffset = nil
+            }
+            catFoldStartMs = 1_100
+        } else {
+            catReopenFromHeight = nil
+            catReopenFromYOffset = nil
+            catFoldStartMs = 1_100
+        }
+
+        if resolvedTheme == .pixelShiba, let oldAnimation, wasVisible {
+            let jumpProgress = oldAnimation.visibleElapsedMs - oldAnimation.shibaJumpStartMs
+            if jumpProgress > 0 && jumpProgress < 120 {
+                // Keep the in-flight jump; it continues relative to the new visible clock.
+                shibaJumpStartMs = -jumpProgress
+            } else {
+                shibaJumpStartMs = 0
+            }
+        } else {
+            shibaJumpStartMs = 0
+        }
+
+        previousState = wasVisible ? oldState : nil
+        if resolvedTheme == .notchMochiCat && wasVisible, oldState == state {
+            previousState = oldState
+        }
+
+        currentState = state
+        stageStartMs = now
+        showStartMs = now
+        previewStage = 0
+        entranceFromAlpha = wasVisible ? panelAlpha : 0
+        if !wasVisible {
+            panelAlpha = 0
+        }
+
+        configurePanelAppearance(panel, theme: resolvedTheme)
+        layoutPanel(panel, theme: resolvedTheme, state: themeState(state, for: resolvedTheme), screen: screen)
+        panel.alphaValue = panelAlpha
+        panel.orderFrontRegardless()
+        isPanelVisible = true
+        startTimer()
+        renderNow(nowMs: now)
+    }
+
+    func previewCurrentTheme(theme: HUDTheme, feedbackMode: SwitchFeedbackMode, screen: NSScreen?) {
+        _ = feedbackMode
+        let now = CACurrentMediaTime() * 1_000.0
+        ensurePanelCreated()
+        guard let panel else { return }
+
+        generation &+= 1
+        timer?.invalidate()
+        timer = nil
+
+        mode = .preview
+        previewLanguageState = .korean
+        capsUnlockFallbackLanguageState = nil
+        let resolvedTheme = effectiveTheme(for: .korean, requested: theme)
+        renderTheme = resolvedTheme
+        currentState = .korean
+        previousState = nil
+        previewStage = 0
+        splitFlapRapidReentry = false
+        showStartMs = now
+        stageStartMs = now
+        entranceFromAlpha = 0
+        panelAlpha = 0
+        mechanicalStartX = nil
+        mochiStartScaleX = 1
+        mochiStartScaleY = 1
+        mochiAtMaxSquish = false
+        stampAngleDegrees = -2.5
+        stampStartScale = 1.08
+        stampStartYOffset = -6
+        stampStartPointAlpha = 0.6
+        stampIsFirstState = true
+        shibaJumpStartMs = 0
+        catReopenFromHeight = nil
+        catReopenFromYOffset = nil
+        catFoldStartMs = 1_640
+
+        configurePanelAppearance(panel, theme: resolvedTheme)
+        layoutPanel(panel, theme: resolvedTheme, state: .korean, screen: screen)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        isPanelVisible = true
+        startTimer()
+        renderNow(nowMs: now)
+    }
+
+    func cancelPreview() {
+        guard mode == .preview else { return }
+        generation &+= 1
+        hidePanelImmediately()
+    }
+
+    func hideImmediately() {
+        generation &+= 1
+        hidePanelImmediately()
+    }
+
     func teardown() {
-        dismissTask?.cancel()
-        dismissTask = nil
+        generation &+= 1
+        timer?.invalidate()
+        timer = nil
         panel?.orderOut(nil)
         panel = nil
         effectView = nil
-        iconView = nil
-        labelField = nil
+        canvasView = nil
+        isPanelVisible = false
+        mode = .hidden
+        panelAlpha = 0
     }
 
     // MARK: - Panel Construction
@@ -115,7 +318,7 @@ final class HUDPanelController {
     private func ensurePanelCreated() {
         guard panel == nil else { return }
 
-        let initialFrame = NSRect(x: 0, y: 0, width: Self.minimumWidth, height: Self.capsuleHeight)
+        let initialFrame = NSRect(x: 0, y: 0, width: 60, height: 34)
         let hudPanel = NonActivatingHUDPanel(
             contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -134,155 +337,346 @@ final class HUDPanelController {
         hudPanel.hidesOnDeactivate = false
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
-        hudPanel.hasShadow = true
+        hudPanel.hasShadow = false
         hudPanel.isReleasedWhenClosed = false
         hudPanel.animationBehavior = .none
 
-        let rootView = NSView(frame: initialFrame)
-        rootView.wantsLayer = true
-        hudPanel.contentView = rootView
+        let container = NSView(frame: initialFrame)
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        hudPanel.contentView = container
 
-        let glass = CapsuleEffectView(frame: initialFrame)
+        let glass = HUDEffectView(frame: initialFrame)
         glass.material = .hudWindow
         glass.blendingMode = .behindWindow
         glass.state = .active
         glass.wantsLayer = true
-        glass.layer?.cornerRadius = Self.capsuleHeight / 2
-        glass.layer?.cornerCurve = .continuous
         glass.layer?.masksToBounds = true
-        glass.layer?.borderWidth = 1.0
+        glass.layer?.borderWidth = 1.0 / max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+        glass.autoresizingMask = [.width, .height]
         glass.updateBorderColor()
-        rootView.addSubview(glass)
+        container.addSubview(glass)
 
-        let icon = NSImageView(frame: .zero)
-        icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = .labelColor
-        glass.addSubview(icon)
-
-        let label = NSTextField(labelWithString: "")
-        label.alignment = .center
-        label.textColor = .labelColor
-        label.lineBreakMode = .byClipping
-        glass.addSubview(label)
+        let canvas = HUDCanvasView(frame: initialFrame)
+        canvas.autoresizingMask = [.width, .height]
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.clear.cgColor
+        canvas.alphaValue = 1
+        canvas.renderer = { [weak self] cg, size in
+            self?.renderCanvas(cg: cg, size: size)
+        }
+        container.addSubview(canvas)
 
         self.panel = hudPanel
         self.effectView = glass
-        self.iconView = icon
-        self.labelField = label
+        self.canvasView = canvas
     }
 
-    private func configureContent(
-        payload: Payload,
-        panel: NonActivatingHUDPanel,
-        effectView: CapsuleEffectView,
-        iconView: NSImageView,
-        labelField: NSTextField
-    ) {
-        let fontSize: CGFloat
-        let fontWeight: NSFont.Weight
-        switch payload {
-        case .language:
-            fontSize = 15
-            fontWeight = .semibold
-        case .capsLock:
-            fontSize = 13
-            fontWeight = .medium
+    private func configurePanelAppearance(_ panel: NonActivatingHUDPanel, theme: HUDTheme) {
+        let minimal = theme == .minimal
+        panel.hasShadow = minimal
+        panel.invalidateShadow()
+        if let effectView {
+            let fallback = minimal && reduceTransparency
+            effectView.isHidden = !minimal || fallback
+            effectView.layer?.cornerRadius = 17
+            effectView.layer?.cornerCurve = .continuous
+            effectView.updateBorderColor()
         }
-        let font = NSFont.systemFont(ofSize: fontSize, weight: fontWeight)
-        let attributed = NSAttributedString(
-            string: payload.text,
-            attributes: [
-                .font: font,
-                .foregroundColor: NSColor.labelColor,
-            ]
-        )
-        labelField.attributedStringValue = attributed
-        labelField.sizeToFit()
+        canvasView?.layer?.backgroundColor = NSColor.clear.cgColor
+    }
 
-        var symbolImage: NSImage?
-        if let symbolName = payload.symbolName,
-           let baseImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-            let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-            symbolImage = baseImage.withSymbolConfiguration(config)
+    // MARK: - Layout
+
+    private var reduceTransparency: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func themeState(_ state: HUDVisualState, for theme: HUDTheme) -> HUDVisualState {
+        guard theme != .minimal else { return state }
+        if state == .capsUnlock {
+            let languageState: HUDVisualState
+            if mode == .preview {
+                languageState = previewLanguageState
+            } else if let fallback = capsUnlockFallbackLanguageState, fallback.isLanguage {
+                languageState = fallback
+            } else {
+                languageState = realLastLanguageState
+            }
+            return languageState.isLanguage ? languageState : .korean
         }
+        return state
+    }
 
-        if let symbolImage {
-            iconView.image = symbolImage
-            iconView.contentTintColor = .labelColor
-            iconView.isHidden = false
-        } else {
-            iconView.image = nil
-            iconView.isHidden = true
+    private func effectiveTheme(for state: HUDVisualState, requested: HUDTheme) -> HUDTheme {
+        if case .other = state {
+            return .minimal
         }
+        if requested != .minimal, case .other = themeState(state, for: requested) {
+            return .minimal
+        }
+        return requested
+    }
 
-        let horizontalPadding = Self.horizontalPadding
-        let iconSpacing: CGFloat = symbolImage == nil ? 0 : 6
-        let labelSize = labelField.frame.size
-        let iconSize = symbolImage?.size ?? .zero
-        let contentWidth = ceil(iconSize.width) + iconSpacing + ceil(labelSize.width)
-        let capsuleWidth = max(Self.minimumWidth, horizontalPadding * 2 + contentWidth)
-        let capsuleHeight = Self.capsuleHeight
+    private func layoutPanel(_ panel: NonActivatingHUDPanel, theme: HUDTheme, state: HUDVisualState, screen: NSScreen?) {
+        guard let targetScreen = screen ?? activeScreen() else { return }
+        let resolvedTheme = effectiveTheme(for: state, requested: theme)
+        let visible = targetScreen.visibleFrame
+        let size: CGSize
+        let origin: CGPoint
 
-        panel.setContentSize(NSSize(width: capsuleWidth, height: capsuleHeight))
-        panel.contentView?.frame = NSRect(x: 0, y: 0, width: capsuleWidth, height: capsuleHeight)
-        effectView.frame = NSRect(x: 0, y: 0, width: capsuleWidth, height: capsuleHeight)
-        effectView.updateBorderColor()
-
-        var cursorX = round((capsuleWidth - contentWidth) / 2)
-        if symbolImage != nil {
-            let iconRect = NSRect(
-                x: cursorX,
-                y: round((capsuleHeight - iconSize.height) / 2),
-                width: ceil(iconSize.width),
-                height: iconSize.height
+        switch resolvedTheme {
+        case .minimal:
+            size = MinimalTheme.canvasSize(for: state)
+            origin = CGPoint(
+                x: round(visible.midX - size.width / 2),
+                y: round(visible.maxY - 20 - size.height)
             )
-            iconView.frame = iconRect
-            cursorX += ceil(iconSize.width) + iconSpacing
+        case .mechanicalSwitcher:
+            size = MechanicalSwitcherTheme.canvasSize
+            let body = MechanicalSwitcherTheme.bodyRect
+            origin = CGPoint(
+                x: round(visible.midX - body.midX),
+                y: round(visible.minY)
+            )
+        case .splitFlap:
+            size = SplitFlapTheme.canvasSize
+            let body = SplitFlapTheme.bodyRect
+            origin = CGPoint(
+                x: round(visible.midX - body.midX),
+                y: round(visible.minY)
+            )
+        case .notchMochiCat:
+            size = NotchMochiCatTheme.canvasSize
+            let centerX: CGFloat
+            let topY: CGFloat
+            if targetScreen.safeAreaInsets.top > 0,
+               let leftArea = targetScreen.auxiliaryTopLeftArea,
+               let rightArea = targetScreen.auxiliaryTopRightArea,
+               rightArea.minX > leftArea.maxX {
+                centerX = (leftArea.maxX + rightArea.minX) / 2
+                topY = targetScreen.frame.maxY - targetScreen.safeAreaInsets.top
+            } else {
+                centerX = targetScreen.frame.midX
+                topY = visible.maxY
+            }
+            origin = CGPoint(
+                x: round(centerX - size.width / 2),
+                y: round(topY - size.height)
+            )
+        case .pixelShiba:
+            size = PixelShibaTheme.canvasSize(for: state)
+            origin = CGPoint(
+                x: round(visible.midX - size.width / 2),
+                y: round(visible.minY)
+            )
+        case .mochiKeycap:
+            size = MochiKeycapTheme.canvasSize
+            origin = CGPoint(
+                x: round(visible.midX - size.width / 2),
+                y: round(visible.minY + MochiKeycapTheme.bottomGap)
+            )
+        case .postageStamp:
+            size = PostageStampTheme.canvasSize
+            let body = PostageStampTheme.bodyRect
+            origin = CGPoint(
+                x: round(visible.midX - body.midX),
+                y: round(visible.minY)
+            )
         }
 
-        labelField.frame = NSRect(
-            x: cursorX,
-            y: round((capsuleHeight - labelSize.height) / 2),
-            width: ceil(labelSize.width),
-            height: ceil(labelSize.height)
-        )
-
+        let frame = NSRect(x: origin.x, y: origin.y, width: size.width, height: size.height)
+        panel.setFrame(frame, display: true)
+        if let effectView {
+            effectView.frame = NSRect(origin: .zero, size: size)
+            effectView.layer?.cornerRadius = resolvedTheme == .minimal ? size.height / 2 : 0
+            effectView.layer?.borderWidth = 1.0 / max(1.0, targetScreen.backingScaleFactor)
+        }
+        canvasView?.frame = NSRect(origin: .zero, size: size)
         panel.invalidateShadow()
     }
 
-    private func positionPanelOnActiveScreen(_ panel: NSPanel) {
+    private func activeScreen() -> NSScreen? {
         let mouseLocation = NSEvent.mouseLocation
-        let activeScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
-
-        guard let screen = activeScreen else { return }
-        let visible = screen.visibleFrame
-        let panelSize = panel.frame.size
-        let originX = round(visible.midX - panelSize.width / 2)
-        let originY = round(visible.maxY - panelSize.height - 20)
-        panel.setFrameOrigin(NSPoint(x: originX, y: originY))
     }
 
-    private func animateEntrance(panel: NSPanel) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.08
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1.0
-        }
-    }
+    // MARK: - Animation Loop
 
-    private func fadeOut(generation: UInt64) {
-        guard let panel else { return }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0.0
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.presentationGeneration == generation else { return }
-                self.panel?.orderOut(nil)
+    private func startTimer() {
+        timer?.invalidate()
+        let expectedGeneration = generation
+        let newTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == expectedGeneration else { return }
+                self.tick()
             }
+        }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
+    }
+
+    private func tick() {
+        guard mode != .hidden, isPanelVisible else { return }
+        let now = CACurrentMediaTime() * 1_000.0
+        let visibleElapsed = now - showStartMs
+
+        if mode == .preview {
+            if previewStage == 0 && visibleElapsed >= 600 {
+                advancePreviewStage(to: 1)
+            } else if previewStage == 1 && visibleElapsed >= 1_200 {
+                advancePreviewStage(to: 2)
+            }
+            if visibleElapsed >= 1_780 {
+                hidePanelImmediately()
+                return
+            }
+        } else if mode == .real {
+            let duration: Double = (renderTheme == .notchMochiCat && !reduceMotion) ? 1_240 : 580
+            if visibleElapsed >= duration {
+                hidePanelImmediately()
+                return
+            }
+        }
+
+        renderNow(nowMs: now)
+    }
+
+    private func advancePreviewStage(to stage: Int) {
+        let now = CACurrentMediaTime() * 1_000.0
+        let oldAnimation = makeAnimation(nowMs: now)
+        let oldState = currentState
+        let previousStageStartMs = stageStartMs
+
+        if renderTheme == .mechanicalSwitcher {
+            mechanicalStartX = MechanicalSwitcherTheme.currentPlateX(animation: oldAnimation)
+        }
+        let (sx, sy) = MochiKeycapTheme.squishScale(for: oldAnimation)
+        mochiStartScaleX = sx
+        mochiStartScaleY = sy
+        mochiAtMaxSquish = oldAnimation.stateElapsedMs >= 45
+            && oldAnimation.stateElapsedMs < 110
+            && sx >= Self.mochiMaxFitScaleX
+        let press = PostageStampTheme.pressState(elapsedMs: oldAnimation.stateElapsedMs)
+        stampStartScale = press.scale
+        stampStartYOffset = press.yOffset
+        stampStartPointAlpha = press.pointAlpha
+        stampAngleDegrees = PostageStampTheme.nextAngleDegrees(after: oldAnimation)
+        stampIsFirstState = false
+
+        if renderTheme == .pixelShiba {
+            shibaJumpStartMs = oldAnimation.visibleElapsedMs
+        }
+
+        previousState = oldState
+        currentState = (stage == 1) ? .english : .capsLock
+        if currentState.isLanguage {
+            previewLanguageState = currentState
+        }
+        previewStage = stage
+        stageStartMs = now
+        splitFlapRapidReentry = now >= previousStageStartMs
+            && (now - previousStageStartMs) <= 140
+
+        if let panel {
+            let mapped = themeState(currentState, for: renderTheme)
+            layoutPanel(panel, theme: renderTheme, state: mapped, screen: panel.screen)
+        }
+        renderNow(nowMs: now)
+    }
+
+    private func hidePanelImmediately() {
+        timer?.invalidate()
+        timer = nil
+        panel?.orderOut(nil)
+        isPanelVisible = false
+        mode = .hidden
+        panelAlpha = 0
+    }
+
+    private func makeAnimation(nowMs: Double) -> HUDThemeAnimation {
+        let isDark = panel?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let mappedState = themeState(currentState, for: renderTheme)
+        let mappedPrevious = previousState.map { themeState($0, for: renderTheme) }
+        return HUDThemeAnimation(
+            state: mappedState,
+            previousState: mappedPrevious,
+            stateElapsedMs: max(0, nowMs - stageStartMs),
+            visibleElapsedMs: max(0, nowMs - showStartMs),
+            reduceMotion: reduceMotion,
+            isDark: isDark,
+            backingScale: max(1, panel?.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2),
+            accentReducedTransparency: reduceTransparency,
+            forceOpaqueFallback: reduceTransparency,
+            mechanicalStartX: mechanicalStartX,
+            mochiStartScaleX: mochiStartScaleX,
+            mochiStartScaleY: mochiStartScaleY,
+            mochiAtMaxSquish: mochiAtMaxSquish,
+            stampAngleDegrees: stampAngleDegrees,
+            stampStartScale: stampStartScale,
+            stampStartYOffset: stampStartYOffset,
+            stampStartPointAlpha: stampStartPointAlpha,
+            stampIsFirstState: stampIsFirstState,
+            shibaJumpStartMs: shibaJumpStartMs,
+            catFoldStartMs: catFoldStartMs,
+            catReopenFromHeight: catReopenFromHeight,
+            catReopenFromYOffset: catReopenFromYOffset,
+            splitFlapRapidReentry: splitFlapRapidReentry
+        )
+    }
+
+    private func renderNow(nowMs: Double) {
+        guard let panel, let canvasView else { return }
+        let visibleElapsed = max(0, nowMs - showStartMs)
+        let alpha: CGFloat
+
+        let entrance = HUDMotion.easeOut(HUDMotion.clamp(visibleElapsed / 80.0))
+        let baseAlpha = entranceFromAlpha + (1 - entranceFromAlpha) * CGFloat(entrance)
+
+        if mode == .preview {
+            var fade: CGFloat = 1
+            if visibleElapsed > 1_600 {
+                fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 1_600) / 180.0)))
+            }
+            alpha = baseAlpha * fade
+        } else {
+            var fade: CGFloat = 1
+            if (renderTheme != .notchMochiCat || reduceMotion) && visibleElapsed > 400 {
+                fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 400) / 180.0)))
+            }
+            alpha = baseAlpha * fade
+        }
+
+        panelAlpha = alpha
+        panel.alphaValue = alpha
+        canvasView.needsDisplay = true
+    }
+
+    private func renderCanvas(cg: CGContext, size: CGSize) {
+        let now = CACurrentMediaTime() * 1_000.0
+        let animation = makeAnimation(nowMs: now)
+        let resolvedTheme = effectiveTheme(for: animation.state, requested: renderTheme)
+        switch resolvedTheme {
+        case .minimal:
+            MinimalTheme.draw(cg: cg, size: size, animation: animation)
+        case .mechanicalSwitcher:
+            MechanicalSwitcherTheme.draw(cg: cg, size: size, animation: animation)
+        case .splitFlap:
+            SplitFlapTheme.draw(cg: cg, size: size, animation: animation)
+        case .notchMochiCat:
+            NotchMochiCatTheme.draw(cg: cg, size: size, animation: animation)
+        case .pixelShiba:
+            PixelShibaTheme.draw(cg: cg, size: size, animation: animation)
+        case .mochiKeycap:
+            MochiKeycapTheme.draw(cg: cg, size: size, animation: animation)
+        case .postageStamp:
+            PostageStampTheme.draw(cg: cg, size: size, animation: animation)
         }
     }
 }
