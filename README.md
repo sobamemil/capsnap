@@ -11,7 +11,7 @@ Instant Korean–English switching on Caps Lock key-down.
 <img src="https://img.shields.io/badge/Permissions-0%20by%20default-385E50?style=flat-square&labelColor=55575C" alt="Permissions: 0 by default" />
 <img src="https://img.shields.io/badge/Apple-Notarized-303136?style=flat-square&labelColor=55575C" alt="Apple Notarized" />
 <img src="https://img.shields.io/badge/DMG-1.4%20MB-303136?style=flat-square&labelColor=55575C" alt="DMG 1.4 MB" />
-<img src="https://img.shields.io/badge/License-MIT-303136?style=flat-square&labelColor=55575C" alt="License MIT" />
+<img src="https://img.shields.io/badge/License-GPLv3-303136?style=flat-square&labelColor=55575C" alt="License GPLv3" />
 
 한국어 · [English](README.en.md)
 
@@ -185,4 +185,4 @@ VERSION=1.0.0 ./Scripts/release.sh
 
 ## 라이선스
 
-MIT License. Copyright (c) 2026 sobamemil (SobaLabs). [LICENSE](LICENSE).
+GNU General Public License v3.0 (`GPL-3.0`). Copyright (c) 2026 sobamemil (SobaLabs). See [LICENSE](LICENSE).
