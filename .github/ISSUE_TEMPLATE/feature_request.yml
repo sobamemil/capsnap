@@ -1,0 +1,19 @@
+name: 기능 제안 (Feature Request)
+description: 새로운 전환 표시 테마나 기능 아이디어를 제안합니다.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 해결하려는 문제 또는 배경
+      description: 어떤 상황에서 이 기능이 필요한지 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 제안하는 해결 방법
+      description: 원하는 동작 방식이나 UI를 적어 주세요.
+    validations:
+      required: true

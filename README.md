@@ -183,6 +183,28 @@ VERSION=1.0.0 ./Scripts/release.sh
 
 </details>
 
+## 기여 및 후원
+
+- 버그 제보, 충돌 사례, 새로운 HUD 테마 제안과 PR을 환영합니다. 자세한 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)를 확인해 주세요.
+
+<div align="center">
+  <br />
+  <p><b>CapSnap이 도움이 되셨다면 저장소 ⭐ Star와 커피 한 잔으로 응원해 주세요!</b></p>
+  <p>
+    <a href="https://buymeacoffee.com/sobamemil" target="_blank">
+      <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="44" />
+    </a>
+    &nbsp;&nbsp;
+    <a href="https://github.com/sponsors/sobamemil" target="_blank">
+      <img src="docs/media/btn-github-sponsors.svg" alt="GitHub Sponsors" height="44" />
+    </a>
+    &nbsp;&nbsp;
+    <a href="https://qr.kakaopay.com/Ej7plTuEi" target="_blank">
+      <img src="docs/media/btn-kakaopay.svg" alt="카카오페이 후원" height="44" />
+    </a>
+  </p>
+</div>
+
 ## 라이선스
 
 GNU General Public License v3.0 (`GPL-3.0`). Copyright (c) 2026 sobamemil (SobaLabs). See [LICENSE](LICENSE).

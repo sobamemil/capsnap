@@ -1,0 +1,38 @@
+name: 버그 제보 (Bug Report)
+description: 한영 전환 오동작, 충돌, 크래시 등 문제를 제보합니다.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 문제 설명
+      description: 어떤 문제가 발생하는지 구체적으로 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 방법
+      description: 문제를 재현하기 위한 단계를 적어 주세요.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS 버전 및 기기
+      placeholder: "예: macOS 15.3, MacBook Pro M4"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CapSnap 버전 및 설치 방식
+      placeholder: "예: v1.0.0 (DMG / Homebrew)"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 입력기 및 키보드 환경
+      description: 사용 중인 입력기 수, 외장 키보드 여부, Karabiner 등 관련 앱 사용 여부를 알려 주세요.

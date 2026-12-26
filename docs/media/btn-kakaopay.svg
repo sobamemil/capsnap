@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="176" height="44" viewBox="0 0 176 44" role="img" aria-label="카카오페이 후원">
+  <rect x="0.75" y="0.75" width="174.5" height="42.5" rx="9.5" fill="#FEE500" stroke="#191919" stroke-opacity="0.14" stroke-width="1.5"/>
+  <g transform="translate(17, 11)">
+    <path d="M11 2C5.48 2 1 5.58 1 10c0 2.86 1.88 5.37 4.71 6.79l-.95 3.55c-.08.31.26.56.53.39l4.23-2.81c.48.05.98.08 1.48.08 5.52 0 10-3.58 10-8S16.52 2 11 2z" fill="#191919"/>
+    <text x="11" y="13.2" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="7.5" font-weight="800" fill="#FEE500">pay</text>
+  </g>
+  <text x="103" y="27.2" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="14.5" font-weight="700" letter-spacing="-0.3" fill="#191919">카카오페이 후원</text>
+</svg>

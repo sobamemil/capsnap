@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="44" viewBox="0 0 184 44" role="img" aria-label="GitHub Sponsors">
+  <rect x="0.75" y="0.75" width="182.5" height="42.5" rx="9.5" fill="#24292F" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <g transform="translate(18, 13)">
+    <path d="M9 16.5c-.26 0-.52-.09-.73-.26C5.1 13.73 1 10.22 1 6.2 1 3.31 3.24 1 6 1c1.38 0 2.66.65 3 1.7.34-1.05 1.62-1.7 3-1.7 2.76 0 5 2.31 5 5.2 0 4.02-4.1 7.53-7.27 10.04-.21.17-.47.26-.73.26z" fill="#EA4AAA"/>
+  </g>
+  <text x="106" y="26.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" letter-spacing="-0.2" fill="#FFFFFF">GitHub Sponsors</text>
+</svg>

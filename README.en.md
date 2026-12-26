@@ -183,6 +183,28 @@ Outputs `dist/CapSnap.app` and `dist/CapSnap-1.0.0.dmg`.
 
 </details>
 
+## Contributing & Support
+
+- Bug reports, conflict reports, new HUD theme ideas, and PRs are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
+<div align="center">
+  <br />
+  <p><b>If CapSnap helps your workflow, consider starring ⭐ the repo or buying me a coffee!</b></p>
+  <p>
+    <a href="https://buymeacoffee.com/sobamemil" target="_blank">
+      <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="44" />
+    </a>
+    &nbsp;&nbsp;
+    <a href="https://github.com/sponsors/sobamemil" target="_blank">
+      <img src="docs/media/btn-github-sponsors.svg" alt="GitHub Sponsors" height="44" />
+    </a>
+    &nbsp;&nbsp;
+    <a href="https://qr.kakaopay.com/Ej7plTuEi" target="_blank">
+      <img src="docs/media/btn-kakaopay.svg" alt="KakaoPay" height="44" />
+    </a>
+  </p>
+</div>
+
 ## License
 
 GNU General Public License v3.0 (`GPL-3.0`). Copyright (c) 2026 sobamemil (SobaLabs). See [LICENSE](LICENSE).
