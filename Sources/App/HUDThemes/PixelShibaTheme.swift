@@ -113,19 +113,30 @@ enum PixelShibaTheme {
         return CGFloat(value)
     }
 
-    private static func drawShiba(ox: CGFloat, oy: CGFloat, state: HUDVisualState, jumpY: CGFloat, in cg: CGContext) {
+    private static func drawShiba(
+        ox: CGFloat,
+        oy: CGFloat,
+        state: HUDVisualState,
+        jumpY: CGFloat,
+        backingScale: CGFloat,
+        in cg: CGContext
+    ) {
         let cell: CGFloat = 2.5
+        let snapTo1x = backingScale <= 1.01
         let rows = rows(for: state)
         for (rowIndex, row) in rows.enumerated() {
+            let rawY0 = oy + jumpY + CGFloat(rowIndex) * cell
+            let rawY1 = oy + jumpY + CGFloat(rowIndex + 1) * cell
+            let y0 = snapTo1x ? rawY0.rounded() : rawY0
+            let y1 = snapTo1x ? rawY1.rounded() : rawY1
             let chars = Array(row)
             for (colIndex, char) in chars.enumerated() {
                 guard let color = palette[char] else { continue }
-                let rect = CGRect(
-                    x: ox + CGFloat(colIndex) * cell,
-                    y: oy + jumpY + CGFloat(rowIndex) * cell,
-                    width: cell,
-                    height: cell
-                )
+                let rawX0 = ox + CGFloat(colIndex) * cell
+                let rawX1 = ox + CGFloat(colIndex + 1) * cell
+                let x0 = snapTo1x ? rawX0.rounded() : rawX0
+                let x1 = snapTo1x ? rawX1.rounded() : rawX1
+                let rect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
                 fillPixel(rect, color: color, in: cg)
             }
         }
@@ -211,7 +222,7 @@ enum PixelShibaTheme {
         }
 
         // Shiba
-        drawShiba(ox: ox, oy: shibaOriginY, state: state, jumpY: jumpY, in: cg)
+        drawShiba(ox: ox, oy: shibaOriginY, state: state, jumpY: jumpY, backingScale: animation.backingScale, in: cg)
 
         // Lock star above head; head center x=24
         if locked {

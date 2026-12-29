@@ -3,9 +3,6 @@ import CoreGraphics
 
 @MainActor
 enum NotchMochiCatTheme {
-    static let bodySize = CGSize(width: 158, height: 44)
-    static let canvasSize = CGSize(width: 158, height: 46)
-
     private static let faceColor = HUDColor.hex("#FFFDF9")
 
     private static func ellipse(_ rect: CGRect) -> CGPath {
@@ -75,13 +72,13 @@ enum NotchMochiCatTheme {
         cg.restoreGState()
     }
 
-    private static func drawCat(for state: HUDVisualState, in cg: CGContext) {
-        // Transform to 56x48 artwork space, aspect-fit into (18,4,50,44)
+    private static func drawCat(for state: HUDVisualState, originX: CGFloat, in cg: CGContext) {
+        // Transform to 56x48 artwork space, aspect-fit into (originX,4,50,44)
         let scale = min(50.0 / 56.0, 44.0 / 48.0)
         let drawnW = 56 * scale
         let drawnH = 48 * scale
         cg.saveGState()
-        cg.translateBy(x: 18 + (50 - drawnW) / 2, y: 4 + (44 - drawnH) / 2)
+        cg.translateBy(x: originX + (50 - drawnW) / 2, y: 4 + (44 - drawnH) / 2)
         cg.scaleBy(x: scale, y: scale)
 
         let eyeColor = HUDColor.hex("#2A2220")
@@ -197,8 +194,7 @@ enum NotchMochiCatTheme {
         cg.restoreGState()
     }
 
-    private static func drawText(for state: HUDVisualState, in cg: CGContext) {
-        let rightX: CGFloat = 135
+    private static func drawText(for state: HUDVisualState, rightX: CGFloat, in cg: CGContext) {
         let topColor = HUDColor.hex("#FFFDF9")
         let bottomColor = state.isLocked ? HUDColor.hex("#D2B87A") : HUDColor.hex("#9A9AA0")
 
@@ -286,22 +282,36 @@ enum NotchMochiCatTheme {
     }
 
     static func draw(cg: CGContext, size: CGSize, animation: HUDThemeAnimation) {
+        let layout = animation.notchLayout
+        let offsetX = CGFloat(layout.bodyOffsetX)
+        let width = CGFloat(layout.bodyWidth)
+        let capHeight = CGFloat(layout.capHeight)
+        let bodyHeight = CGFloat(layout.bodyHeight)
         let h = max(0.01, height(for: animation))
         let yOffset = yOffset(for: animation)
 
-        let bodyRect = CGRect(x: 0, y: 0, width: 158, height: h)
-        let bodyPath = HUDDraw.roundedRect(bodyRect, radius: 16, corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
-        HUDDraw.withClip(bodyPath, in: cg) {
-            HUDDraw.fill(CGRect(x: 0, y: 0, width: 158, height: max(44, h + 2)), color: .black, in: cg)
+        let totalHeight = capHeight + h
+        let bottomRadius: CGFloat = (layout.hasNotch && capHeight > 0) ? 10 : 16
+
+        cg.saveGState()
+        if offsetX != 0 {
+            cg.translateBy(x: offsetX, y: 0)
         }
-        let pawAllowance: CGFloat = h >= 43.5 ? 2 : 0
-        let contentClipHeight = min(canvasSize.height, h + pawAllowance)
-        HUDDraw.withClip(rect: CGRect(x: 0, y: 0, width: 158, height: contentClipHeight), in: cg) {
+
+        let bodyRect = CGRect(x: 0, y: 0, width: width, height: totalHeight)
+        let bodyPath = HUDDraw.continuousBottomRoundedRect(bodyRect, bottomRadius: bottomRadius)
+        HUDDraw.fill(bodyPath, color: .black, in: cg)
+
+        let pawAllowance: CGFloat = h >= 43.5 ? CGFloat(layout.pawAllowance) : 0
+        let maxContentHeight = bodyHeight + CGFloat(layout.pawAllowance)
+        let contentClipHeight = min(maxContentHeight, h + pawAllowance)
+        HUDDraw.withClip(rect: CGRect(x: 0, y: capHeight, width: width, height: contentClipHeight), in: cg) {
             cg.saveGState()
-            cg.translateBy(x: 0, y: yOffset)
-            drawCat(for: animation.state, in: cg)
-            drawText(for: animation.state, in: cg)
+            cg.translateBy(x: 0, y: capHeight + yOffset)
+            drawCat(for: animation.state, originX: CGFloat(layout.catOriginX), in: cg)
+            drawText(for: animation.state, rightX: CGFloat(layout.textRightX), in: cg)
             cg.restoreGState()
         }
+        cg.restoreGState()
     }
 }

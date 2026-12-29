@@ -17,7 +17,7 @@ Instant Korean–English switching on Caps Lock key-down.
 
 <p align="center">
   <a href="https://github.com/sobamemil/capsnap/releases/latest">
-    <img src="https://img.shields.io/badge/DMG_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-v1.0.0-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="DMG 다운로드" />
+    <img src="https://img.shields.io/badge/DMG_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-v1.0.1-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="DMG 다운로드" />
   </a>
 </p>
 
@@ -31,7 +31,7 @@ Caps Lock을 누르는 즉시 한영을 전환하는 macOS 메뉴 막대 앱입�
 
 ### 직접 다운로드
 
-<a href="https://github.com/sobamemil/capsnap/releases/latest"><img src="https://img.shields.io/badge/DMG_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-v1.0.0-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="DMG 다운로드" /></a>
+<a href="https://github.com/sobamemil/capsnap/releases/latest"><img src="https://img.shields.io/badge/DMG_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-v1.0.1-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="DMG 다운로드" /></a>
 
 Apple 공증을 마친 DMG(1.4 MB)입니다. 파일을 열어 `Applications` 폴더로 옮긴 뒤 실행합니다.
 

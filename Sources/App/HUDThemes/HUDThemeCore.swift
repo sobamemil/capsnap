@@ -2,6 +2,7 @@ import AppKit
 import Core
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 enum HUDVisualState: Equatable {
     case korean
@@ -38,6 +39,10 @@ struct HUDThemeAnimation {
     var backingScale: CGFloat = 2
     var accentReducedTransparency: Bool = false
     var forceOpaqueFallback: Bool = false
+    var isCapsUnlockTransition: Bool = false
+
+    // Notch-attached dynamic geometry
+    var notchLayout: NotchAttachmentLayout = .fallback
 
     // Mechanical switcher continuity
     var mechanicalStartX: CGFloat?
@@ -205,6 +210,21 @@ enum HUDDraw {
             return path
         }
         return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
+    /// Native Apple continuous-curvature bottom-rounded rectangle (`cornerCurve = .continuous`)
+    /// matching MacBook hardware notch curvature.
+    static func continuousBottomRoundedRect(_ rect: CGRect, bottomRadius: CGFloat) -> CGPath {
+        let clamped = max(0, min(bottomRadius, min(rect.width / 2, rect.height)))
+        return UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: clamped,
+            bottomTrailingRadius: clamped,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+        .path(in: rect)
+        .cgPath
     }
 
     static func fill(_ path: CGPath, color: NSColor, in cg: CGContext) {

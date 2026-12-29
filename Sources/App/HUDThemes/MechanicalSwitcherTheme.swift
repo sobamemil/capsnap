@@ -72,7 +72,9 @@ enum MechanicalSwitcherTheme {
         var pinColor = HUDColor.hex("#2C2C30")
         if animation.state.isLocked {
             pinColor = HUDColor.hex("#FF5C00")
-        } else if animation.state == .capsUnlock && !animation.reduceMotion && animation.stateElapsedMs < 90 {
+        } else if (animation.state == .capsUnlock || animation.isCapsUnlockTransition)
+            && !animation.reduceMotion
+            && animation.stateElapsedMs < 90 {
             let t = animation.stateElapsedMs / 90.0
             pinColor = HUDColor.hex("#FF5C00").blended(withFraction: CGFloat(t), of: HUDColor.hex("#2C2C30")) ?? pinColor
         }

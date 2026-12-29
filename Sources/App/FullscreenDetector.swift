@@ -121,6 +121,11 @@ final class FullscreenDetector {
             "Spotlight",
             "Notification Center",
             "TextInputMenuAgent",
+            "Wallpaper",
+            "WallpaperImageExtension",
+            "WindowManager",
+            "CoreServicesUIAgent",
+            "ScreenSaverEngine",
         ]
 
         for info in rawList {
@@ -146,7 +151,8 @@ final class FullscreenDetector {
                 height: cgBounds.height
             )
 
-            guard appKitBounds.intersects(screenFrame) else { continue }
+            let overlap = appKitBounds.intersection(screenFrame)
+            guard !overlap.isNull, overlap.width >= 64, overlap.height >= 64 else { continue }
 
             if ownerPID == selfPID {
                 if ownWindowFullscreen { return true }

@@ -17,7 +17,7 @@ Caps Lock을 누르는 순간, 한영이 바뀝니다.
 
 <p align="center">
   <a href="https://github.com/sobamemil/capsnap/releases/latest">
-    <img src="https://img.shields.io/badge/Download_DMG-v1.0.0-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="Download DMG" />
+    <img src="https://img.shields.io/badge/Download_DMG-v1.0.1-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="Download DMG" />
   </a>
 </p>
 
@@ -31,7 +31,7 @@ macOS menu bar app that switches between Korean and English on Caps Lock key-dow
 
 ### Direct download
 
-<a href="https://github.com/sobamemil/capsnap/releases/latest"><img src="https://img.shields.io/badge/Download_DMG-v1.0.0-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="Download DMG" /></a>
+<a href="https://github.com/sobamemil/capsnap/releases/latest"><img src="https://img.shields.io/badge/Download_DMG-v1.0.1-1D1D1F?style=for-the-badge&logo=apple&logoColor=white&labelColor=303136" alt="Download DMG" /></a>
 
 Notarized DMG (1.4 MB). Open it, drag CapSnap into `Applications`, and launch.
 

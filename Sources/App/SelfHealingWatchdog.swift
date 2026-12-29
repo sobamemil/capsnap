@@ -21,12 +21,15 @@ final class SelfHealingWatchdog {
     private static var nextToken: UInt = 1
     private static var registry: [UInt: WeakBox] = [:]
 
+    private static let unlockConfirmationRetryDelaysMs: [Int64] = [150, 350, 700, 1_200]
+
     private let token: UInt
     private var notificationPort: IONotificationPortRef?
     private var iterators: [io_iterator_t] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var debounceTask: Task<Void, Never>?
+    private var unlockRetryTask: Task<Void, Never>?
     private var isStarted: Bool = false
 
     var onHealRequested: ((HealStage) -> Void)?
@@ -67,6 +70,7 @@ final class SelfHealingWatchdog {
 
     func stop() {
         cancelScheduledHeal()
+        cancelUnlockRetry()
 
         let wsCenter = NSWorkspace.shared.notificationCenter
         for observer in workspaceObservers {
@@ -123,6 +127,40 @@ final class SelfHealingWatchdog {
     func cancelScheduledHeal() {
         debounceTask?.cancel()
         debounceTask = nil
+    }
+
+    private func cancelUnlockRetry() {
+        unlockRetryTask?.cancel()
+        unlockRetryTask = nil
+    }
+
+    /// Handles `screenIsUnlocked` / `sessionDidBecomeActive` while accounting for the macOS race
+    /// where `CGSessionCopyCurrentDictionary()` transiently still reports locked for a few hundred ms.
+    /// Remains strictly fail-closed: only emits `onScreenUnlocked` after `queryIsSessionConfirmedUnlocked()` returns `true`.
+    private func handlePotentialUnlockNotification() {
+        cancelUnlockRetry()
+        if Self.queryIsSessionConfirmedUnlocked() {
+            onScreenUnlocked?()
+            scheduleTwoStageHeal()
+            return
+        }
+
+        cancelScheduledHeal()
+        unlockRetryTask = Task { @MainActor [weak self] in
+            for delayMs in Self.unlockConfirmationRetryDelaysMs {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self else { return }
+                if Self.queryIsSessionConfirmedUnlocked() {
+                    self.unlockRetryTask = nil
+                    self.onScreenUnlocked?()
+                    self.scheduleTwoStageHeal()
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.unlockRetryTask = nil
+            self.onScreenLocked?()
+        }
     }
 
     // MARK: - IOKit Matching Notifications
@@ -231,7 +269,9 @@ final class SelfHealingWatchdog {
                 queue: .main
             ) { _ in
                 MainActor.assumeIsolated {
-                    Self.registry[token]?.owner?.cancelScheduledHeal()
+                    guard let owner = Self.registry[token]?.owner else { return }
+                    owner.cancelScheduledHeal()
+                    owner.cancelUnlockRetry()
                 }
             }
         )
@@ -245,6 +285,7 @@ final class SelfHealingWatchdog {
                 MainActor.assumeIsolated {
                     guard let owner = Self.registry[token]?.owner else { return }
                     owner.cancelScheduledHeal()
+                    owner.cancelUnlockRetry()
                     owner.onScreenLocked?()
                 }
             }
@@ -258,13 +299,7 @@ final class SelfHealingWatchdog {
             ) { _ in
                 MainActor.assumeIsolated {
                     guard let owner = Self.registry[token]?.owner else { return }
-                    guard Self.queryIsSessionConfirmedUnlocked() else {
-                        owner.cancelScheduledHeal()
-                        owner.onScreenLocked?()
-                        return
-                    }
-                    owner.onScreenUnlocked?()
-                    owner.scheduleTwoStageHeal()
+                    owner.handlePotentialUnlockNotification()
                 }
             }
         )
@@ -295,6 +330,7 @@ final class SelfHealingWatchdog {
                 MainActor.assumeIsolated {
                     guard let owner = Self.registry[token]?.owner else { return }
                     owner.cancelScheduledHeal()
+                    owner.cancelUnlockRetry()
                     owner.onScreenLocked?()
                 }
             }
@@ -308,12 +344,7 @@ final class SelfHealingWatchdog {
             ) { _ in
                 MainActor.assumeIsolated {
                     guard let owner = Self.registry[token]?.owner else { return }
-                    guard Self.queryIsSessionConfirmedUnlocked() else {
-                        owner.cancelScheduledHeal()
-                        return
-                    }
-                    owner.onScreenUnlocked?()
-                    owner.scheduleTwoStageHeal()
+                    owner.handlePotentialUnlockNotification()
                 }
             }
         )

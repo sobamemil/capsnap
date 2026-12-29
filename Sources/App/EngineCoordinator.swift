@@ -44,6 +44,7 @@ final class EngineCoordinator {
     @ObservationIgnored private var lastPresentedLanguageSourceID: String?
     @ObservationIgnored private var pendingPairedLanguageSwitchAtMs: UInt64?
     @ObservationIgnored private var pairedLanguageSwitchExpiryTask: Task<Void, Never>?
+    @ObservationIgnored private var appNapActivity: NSObjectProtocol?
     @ObservationIgnored private var hasShutDown: Bool = false
 
     private(set) var isRunning: Bool = false
@@ -233,6 +234,13 @@ final class EngineCoordinator {
         watchdog.start()
         refreshLaunchAtLoginStatus()
 
+        if appNapActivity == nil {
+            appNapActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Maintain responsive Caps Lock switching and HUD timers"
+            )
+        }
+
         isRunning = true
         reapplyNow(manualUserOverride: false)
     }
@@ -244,10 +252,20 @@ final class EngineCoordinator {
         isNativeCapsSwitchEnabled = symbolicHotKeyBridge.isNativeCapsLockSwitchEnabled()
 
         // H3: Synchronize live lock state and strictly forbid any mapping/Caps write while screen is locked.
-        if !stateMachine.isScreenLocked && SelfHealingWatchdog.queryIsScreenCurrentlyLocked() {
-            processStateEvent(.screenLocked)
+        if SelfHealingWatchdog.queryIsScreenCurrentlyLocked() {
+            if !stateMachine.isScreenLocked {
+                handleScreenLocked()
+            }
+            refreshConflicts()
+            return
         }
-        if isPaused || stateMachine.isScreenLocked {
+        if stateMachine.isScreenLocked {
+            handleScreenUnlocked()
+            if !manualUserOverride || isPaused || stateMachine.isScreenLocked {
+                return
+            }
+        }
+        if isPaused {
             refreshConflicts()
             return
         }
@@ -596,6 +614,10 @@ final class EngineCoordinator {
 
         removeWorkspaceObservers()
         hudController.teardown()
+        if let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
+        }
         isRunning = false
     }
 
@@ -725,7 +747,13 @@ final class EngineCoordinator {
         }
 
         watchdog.onHealRequested = { [weak self] _ in
-            guard let self, !self.isPaused, !self.stateMachine.isScreenLocked else { return }
+            guard let self, !self.isPaused else { return }
+            if self.stateMachine.isScreenLocked {
+                if SelfHealingWatchdog.queryIsSessionConfirmedUnlocked() {
+                    self.handleScreenUnlocked()
+                }
+                return
+            }
             self.reapplyNow(manualUserOverride: false)
         }
 
@@ -799,6 +827,11 @@ final class EngineCoordinator {
             cancelRestoreTimers()
         }
 
+        // Recover from a missed/raced unlock notification only when CGSession explicitly confirms unlocked.
+        if !isPaused && stateMachine.isScreenLocked && SelfHealingWatchdog.queryIsSessionConfirmedUnlocked() {
+            handleScreenUnlocked()
+        }
+
         // H3: Never read/write hardware Caps Lock or show HUD while screen is locked.
         guard !isPaused, !stateMachine.isScreenLocked else {
             _ = stateMachine.handle(.inputSourceChanged(
@@ -846,17 +879,18 @@ final class EngineCoordinator {
     private func handleSystemWake() {
         guard !isPaused else { return }
 
-        // H3: If CGSession reports locked, ensure locked state and do nothing else.
+        // H3: If CGSession reports locked or unconfirmed, ensure locked state and do nothing else.
         if SelfHealingWatchdog.queryIsScreenCurrentlyLocked() {
             if !stateMachine.isScreenLocked {
-                processStateEvent(.screenLocked)
+                handleScreenLocked()
             }
             return
         }
 
-        // H3: If stateMachine is already locked, wake MUST NOT unlock, write Caps Lock, or reapply mappings.
-        guard !stateMachine.isScreenLocked else {
-            _ = stateMachine.handle(.systemWake(hardwareCapsLockOn: false))
+        // CGSession explicitly confirmed unlocked; recover if a prior unlock notification was missed or raced.
+        if stateMachine.isScreenLocked {
+            handleScreenUnlocked()
+            watchdog.scheduleTwoStageHeal()
             return
         }
 
@@ -894,10 +928,17 @@ final class EngineCoordinator {
     }
 
     private func handleApplicationActivated() {
-        // H3: Strictly ignore application activation while screen is locked.
-        guard !stateMachine.isScreenLocked,
-              !SelfHealingWatchdog.queryIsScreenCurrentlyLocked() else {
+        // H3: Strictly ignore application activation while screen is locked or unconfirmed.
+        if SelfHealingWatchdog.queryIsScreenCurrentlyLocked() {
+            if !stateMachine.isScreenLocked {
+                handleScreenLocked()
+            }
             return
+        }
+
+        // CGSession explicitly confirmed unlocked; recover if a prior unlock notification was missed or raced.
+        if stateMachine.isScreenLocked {
+            handleScreenUnlocked()
         }
 
         fullscreenCache.removeAll()

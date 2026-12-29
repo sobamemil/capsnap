@@ -35,6 +35,10 @@ final class HUDPanelController {
     private final class NonActivatingHUDPanel: NSPanel {
         override var canBecomeKey: Bool { false }
         override var canBecomeMain: Bool { false }
+
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+            frameRect
+        }
     }
 
     private final class HUDEffectView: NSVisualEffectView {
@@ -108,6 +112,7 @@ final class HUDPanelController {
     private var catFoldStartMs: Double = 1_100
     private var catReopenFromHeight: CGFloat?
     private var catReopenFromYOffset: CGFloat?
+    private var notchLayout: NotchAttachmentLayout = .fallback
 
     var feedbackController: FeedbackController?
 
@@ -229,8 +234,11 @@ final class HUDPanelController {
         stageStartMs = now
         showStartMs = now
         previewStage = 0
-        entranceFromAlpha = wasVisible ? panelAlpha : 0
-        if !wasVisible {
+        let skipAlphaFade = resolvedTheme == .notchMochiCat && !reduceMotion
+        entranceFromAlpha = skipAlphaFade ? 1 : (wasVisible ? panelAlpha : 0)
+        if skipAlphaFade {
+            panelAlpha = 1
+        } else if !wasVisible {
             panelAlpha = 0
         }
 
@@ -264,8 +272,9 @@ final class HUDPanelController {
         splitFlapRapidReentry = false
         showStartMs = now
         stageStartMs = now
-        entranceFromAlpha = 0
-        panelAlpha = 0
+        let skipAlphaFade = resolvedTheme == .notchMochiCat && !reduceMotion
+        entranceFromAlpha = skipAlphaFade ? 1 : 0
+        panelAlpha = skipAlphaFade ? 1 : 0
         mechanicalStartX = nil
         mochiStartScaleX = 1
         mochiStartScaleY = 1
@@ -282,7 +291,7 @@ final class HUDPanelController {
 
         configurePanelAppearance(panel, theme: resolvedTheme)
         layoutPanel(panel, theme: resolvedTheme, state: .korean, screen: screen)
-        panel.alphaValue = 0
+        panel.alphaValue = panelAlpha
         panel.orderFrontRegardless()
         isPanelVisible = true
         startTimer()
@@ -451,23 +460,16 @@ final class HUDPanelController {
                 y: round(visible.minY)
             )
         case .notchMochiCat:
-            size = NotchMochiCatTheme.canvasSize
-            let centerX: CGFloat
-            let topY: CGFloat
-            if targetScreen.safeAreaInsets.top > 0,
-               let leftArea = targetScreen.auxiliaryTopLeftArea,
-               let rightArea = targetScreen.auxiliaryTopRightArea,
-               rightArea.minX > leftArea.maxX {
-                centerX = (leftArea.maxX + rightArea.minX) / 2
-                topY = targetScreen.frame.maxY - targetScreen.safeAreaInsets.top
-            } else {
-                centerX = targetScreen.frame.midX
-                topY = visible.maxY
-            }
-            origin = CGPoint(
-                x: round(centerX - size.width / 2),
-                y: round(topY - size.height)
+            let layout = NotchLayoutResolver.resolve(
+                screenFrame: Self.screenRect(from: targetScreen.frame),
+                visibleFrame: Self.screenRect(from: visible),
+                safeAreaTop: Double(targetScreen.safeAreaInsets.top),
+                auxiliaryTopLeft: targetScreen.auxiliaryTopLeftArea.map(Self.screenRect(from:)),
+                auxiliaryTopRight: targetScreen.auxiliaryTopRightArea.map(Self.screenRect(from:))
             )
+            notchLayout = layout
+            size = CGSize(width: layout.panelFrame.width, height: layout.panelFrame.height)
+            origin = CGPoint(x: layout.panelFrame.x, y: layout.panelFrame.y)
         case .pixelShiba:
             size = PixelShibaTheme.canvasSize(for: state)
             origin = CGPoint(
@@ -498,6 +500,15 @@ final class HUDPanelController {
         }
         canvasView?.frame = NSRect(origin: .zero, size: size)
         panel.invalidateShadow()
+    }
+
+    private static func screenRect(from rect: CGRect) -> ScreenRect {
+        ScreenRect(
+            x: Double(rect.minX),
+            y: Double(rect.minY),
+            width: Double(rect.width),
+            height: Double(rect.height)
+        )
     }
 
     private func activeScreen() -> NSScreen? {
@@ -614,6 +625,8 @@ final class HUDPanelController {
             backingScale: max(1, panel?.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2),
             accentReducedTransparency: reduceTransparency,
             forceOpaqueFallback: reduceTransparency,
+            isCapsUnlockTransition: currentState == .capsUnlock,
+            notchLayout: notchLayout,
             mechanicalStartX: mechanicalStartX,
             mochiStartScaleX: mochiStartScaleX,
             mochiStartScaleY: mochiStartScaleY,
@@ -635,22 +648,25 @@ final class HUDPanelController {
         guard let panel, let canvasView else { return }
         let visibleElapsed = max(0, nowMs - showStartMs)
         let alpha: CGFloat
-
-        let entrance = HUDMotion.easeOut(HUDMotion.clamp(visibleElapsed / 80.0))
-        let baseAlpha = entranceFromAlpha + (1 - entranceFromAlpha) * CGFloat(entrance)
-
-        if mode == .preview {
-            var fade: CGFloat = 1
-            if visibleElapsed > 1_600 {
-                fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 1_600) / 180.0)))
-            }
-            alpha = baseAlpha * fade
+        if renderTheme == .notchMochiCat && !reduceMotion {
+            alpha = 1
         } else {
-            var fade: CGFloat = 1
-            if (renderTheme != .notchMochiCat || reduceMotion) && visibleElapsed > 400 {
-                fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 400) / 180.0)))
+            let entrance = HUDMotion.easeOut(HUDMotion.clamp(visibleElapsed / 80.0))
+            let baseAlpha = entranceFromAlpha + (1 - entranceFromAlpha) * CGFloat(entrance)
+
+            if mode == .preview {
+                var fade: CGFloat = 1
+                if visibleElapsed > 1_600 {
+                    fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 1_600) / 180.0)))
+                }
+                alpha = baseAlpha * fade
+            } else {
+                var fade: CGFloat = 1
+                if visibleElapsed > 400 {
+                    fade = 1 - CGFloat(HUDMotion.easeIn(HUDMotion.clamp((visibleElapsed - 400) / 180.0)))
+                }
+                alpha = baseAlpha * fade
             }
-            alpha = baseAlpha * fade
         }
 
         panelAlpha = alpha
